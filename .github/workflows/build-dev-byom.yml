@@ -2,6 +2,9 @@ name: build-dev-byom
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - feat/byom-dev
 
 permissions:
   contents: read
