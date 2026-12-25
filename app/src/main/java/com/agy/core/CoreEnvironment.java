@@ -109,6 +109,11 @@ public final class CoreEnvironment {
             if (byom.aicode != null) {
                 env.put("AICODE_ENDPOINT_URL", byom.aicode);
             }
+            // Google GenAI client requires a non-empty API key even when routed to loopback agy-byom.
+            String existingGeminiKey = env.get("GEMINI_API_KEY");
+            if (existingGeminiKey == null || existingGeminiKey.trim().isEmpty()) {
+                env.put("GEMINI_API_KEY", "agy-byom-local");
+            }
         }
     }
 

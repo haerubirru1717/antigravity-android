@@ -140,10 +140,14 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT_BIN" ./cmd/agy-byom
           )
           chmod 755 "$OUT_BIN"
+          # Patch Android-seccomp-trapped syscalls (faccessat2->faccessat, fchmodat2->fchmodat,
+          # pidfd_open/copy_file_range->ENOSYS) so xdg-open / ChatGPT Sign-In never crash with SIGSYS.
+          PYTHONPATH="$PWD/patches" python3 -m groups.syscalls.module "$OUT_BIN" --allow-missing
+          PYTHONPATH="$PWD/patches" python3 -m groups.syscalls.module "$OUT_BIN" --verify >/dev/null
           file "$OUT_BIN"
           # Verify sentinel string is linked into the compiled binary
           grep -aq "agy-android-dns-fix-v1" "$OUT_BIN" || { echo "ERROR: android DNS fix sentinel missing from binary!"; exit 1; }
-          echo "Verified: android_dns_fix.go compiled and linked (agy-android-dns-fix-v1 present)"
+          echo "Verified: android_dns_fix.go + seccomp syscall patch applied"
           rm -rf "$WORK_DIR"
 
       - name: Build Antigravity Dev APK with BYOM (--dev)
@@ -165,6 +169,7 @@ jobs:
           unzip -p "$apk" assets/runtime/bin/agy-byom-linux-arm64 > "$TMP_BIN"
           cmp "$TMP_BIN" core/tools/agy-byom-linux-arm64
           grep -aq "agy-android-dns-fix-v1" "$TMP_BIN"
+          PYTHONPATH="$PWD/patches" python3 -m groups.syscalls.module "$TMP_BIN" --verify >/dev/null
           rm -f "$TMP_BIN"
           TMP_MAN="$(mktemp)"
           unzip -p "$apk" assets/runtime/manifest.json > "$TMP_MAN"
