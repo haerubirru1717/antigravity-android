@@ -6,6 +6,9 @@ import com.agy.core.CoreEnvironment;
 import com.agy.core.CoreRuntimeState;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -146,8 +149,43 @@ public final class RuntimeManager {
         return cmd.toArray(new String[0]);
     }
 
+    /** Loader + flags with verified BYOM endpoint overrides (fail-closed on flag mismatch). */
+    public String[] coreCommand(ByomEndpoints ep) {
+        if (ep == null) {
+            return coreCommand();
+        }
+        List<String> cmd = new ArrayList<>(Arrays.asList(coreCommand()));
+        if (ep.api != null) {
+            replaceRequiredValue(cmd, "--api_server_url", ep.api);
+        }
+        if (ep.cloud != null) {
+            replaceRequiredValue(cmd, "--cloud_code_endpoint", ep.cloud);
+        }
+        return cmd.toArray(new String[0]);
+    }
+
+    private static void replaceRequiredValue(List<String> cmd, String flag, String value) {
+        int foundIndex = -1;
+        for (int i = 0; i < cmd.size(); i++) {
+            if (flag.equals(cmd.get(i))) {
+                if (foundIndex >= 0) {
+                    throw new IllegalStateException("Duplicate core flag: " + flag);
+                }
+                foundIndex = i;
+            }
+        }
+        if (foundIndex < 0 || foundIndex + 1 >= cmd.size()) {
+            throw new IllegalStateException("Missing required core flag/value: " + flag);
+        }
+        cmd.set(foundIndex + 1, value);
+    }
+
     public void applyEnvironment(ProcessBuilder pb) {
         CoreEnvironment.apply(this, pb);
+    }
+
+    public void applyEnvironment(ProcessBuilder pb, ByomEndpoints ep) {
+        CoreEnvironment.apply(this, pb, ep);
     }
 
     // ---- network config ---------------------------------------------------

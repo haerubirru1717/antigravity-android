@@ -1,0 +1,62 @@
+name: build-dev-byom
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure Android build-tools on PATH
+        shell: bash
+        run: |
+          set -euo pipefail
+          BT_DIR="$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/* | sort -V | tail -n 1)"
+          echo "Using build-tools: $BT_DIR"
+          echo "$BT_DIR" >> "$GITHUB_PATH"
+
+      - name: Verify non-dev build guard rejects BYOM binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n build.sh build/phases/04-runtime.sh
+
+      - name: Download & verify agy-byom v1.5.13 ARM64 gateway
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="core/tools/agy-byom-linux-arm64"
+          curl -fLsS --retry 3 -o "$bin" \
+            "https://github.com/minhdevtry/agy-byom/releases/download/v1.5.13/agy-byom-linux-arm64"
+          sha256sum -c ci/agy-byom-v1.5.13.sha256
+          chmod 755 "$bin"
+
+      - name: Build Antigravity Dev APK with BYOM (--dev)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./build.sh --dev
+
+      - name: Verify APK package, signature, and bundled binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="dist/antigravity-dev.apk"
+          test -f "$apk"
+          apksigner verify "$apk"
+          aapt dump badging "$apk" > /tmp/dev-badging
+          grep -q "^package: name='com.agy.dev'" /tmp/dev-badging
+          unzip -p "$apk" assets/runtime/bin/agy-byom-linux-arm64 | cmp - core/tools/agy-byom-linux-arm64
+          unzip -p "$apk" assets/runtime/manifest.json | grep -q "bin/agy-byom-linux-arm64"
+
+      - name: Upload antigravity-dev-byom.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: antigravity-dev-byom
+          path: dist/antigravity-dev.apk

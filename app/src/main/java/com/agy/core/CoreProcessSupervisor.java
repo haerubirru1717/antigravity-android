@@ -39,6 +39,7 @@ public final class CoreProcessSupervisor {
     private final OpenUrlWatcher openUrlWatcher;
 
     private volatile Process process;
+    private volatile Process gatewayProcess;
     private volatile boolean stopping = false;
     private Thread worker;
 
@@ -58,14 +59,19 @@ public final class CoreProcessSupervisor {
     public void stop() {
         stopping = true;
         final Process proc = process;
+        final Process gw = gatewayProcess;
         if (proc != null) {
             try {
                 proc.destroy();
             } catch (Throwable ignored) {
             }
-            Thread reaper = new Thread(
-                    () -> ProcessUtils.terminateAndWait(proc, 450L, 450L),
-                    "CoreStopReaper");
+        }
+        if (proc != null || gw != null) {
+            Thread reaper = new Thread(() -> {
+                // Stop core first, then BYOM gateway.
+                LaunchedProcesses.stopQuietly(proc);
+                LaunchedProcesses.stopQuietly(gw);
+            }, "CoreStopReaper");
             reaper.setDaemon(true);
             reaper.start();
         }
@@ -95,13 +101,35 @@ public final class CoreProcessSupervisor {
                 if (stopping) {
                     break;
                 }
-                Process proc = CoreLauncher.launch(runtime, appContext.getFilesDir());
+                LaunchedProcesses launched = CoreLauncher.launch(runtime, appContext.getFilesDir());
+                Process proc = launched.core;
+                Process gw = launched.gateway;
                 process = proc;
+                gatewayProcess = gw;
 
                 final Writer streamWriter = log;
                 Thread streamer = new Thread(() -> streamLog(proc, streamWriter), "CoreStreamThread");
                 streamer.setDaemon(true);
                 streamer.start();
+
+                if (gw != null) {
+                    Thread gwWatcher = new Thread(() -> {
+                        try {
+                            gw.waitFor();
+                        } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
+                            return;
+                        }
+                        if (!stopping && ProcessUtils.isAlive(proc)) {
+                            int gwCode = ProcessUtils.exitCode(gw);
+                            CoreRuntimeState.lastError = "BYOM gateway exited unexpectedly (code " + gwCode + ")";
+                            CoreLogWriter.writeLine(streamWriter, CoreRuntimeState.lastError);
+                            LaunchedProcesses.stopQuietly(proc);
+                        }
+                    }, "ByomGatewayWatcher");
+                    gwWatcher.setDaemon(true);
+                    gwWatcher.start();
+                }
 
                 if (!waitForReady(proc, log)) {
                     if (stopping) {
@@ -114,6 +142,8 @@ public final class CoreProcessSupervisor {
                         CoreLogWriter.writeLine(log, CoreRuntimeState.lastError);
                     }
                     destroy(proc);
+                    LaunchedProcesses.stopQuietly(gw);
+                    gatewayProcess = null;
                     break;
                 }
 
@@ -123,6 +153,8 @@ public final class CoreProcessSupervisor {
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                 }
+                LaunchedProcesses.stopQuietly(gw);
+                gatewayProcess = null;
                 if (stopping) {
                     break;
                 }

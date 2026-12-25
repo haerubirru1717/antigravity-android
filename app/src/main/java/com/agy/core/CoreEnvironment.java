@@ -4,6 +4,7 @@ import android.app.ActivityManager;
 import android.content.Context;
 import android.util.Log;
 
+import com.agy.runtime.ByomEndpoints;
 import com.agy.runtime.RuntimeManager;
 
 import java.io.File;
@@ -21,6 +22,10 @@ public final class CoreEnvironment {
     }
 
     public static void apply(RuntimeManager rm, ProcessBuilder pb) {
+        apply(rm, pb, null);
+    }
+
+    public static void apply(RuntimeManager rm, ProcessBuilder pb, ByomEndpoints byom) {
         File files = rm.appContext().getFilesDir();
         File bin = rm.getBinDir();
         File appDataDir = rm.getAppDataDir();
@@ -93,6 +98,40 @@ public final class CoreEnvironment {
         // dynamic linker to crash when executing /system/bin/sh (xdg-open, bridges, termux).
         // RuntimeManager.coreCommand() already preloads it into language_server via the
         // glibc loader's CLI argument: --preload <path>/liblse_compat.so.
+        env.remove("LD_PRELOAD");
+        if (byom != null) {
+            if (byom.cloud != null) {
+                env.put("CLOUD_CODE_URL", byom.cloud);
+            }
+            if (byom.api != null) {
+                env.put("GOOGLE_GEMINI_BASE_URL", byom.api);
+            }
+            if (byom.aicode != null) {
+                env.put("AICODE_ENDPOINT_URL", byom.aicode);
+            }
+        }
+    }
+
+    /** Builds a minimal, isolated environment for the local agy-byom gateway child process. */
+    public static void applyForByomGateway(RuntimeManager rm, ProcessBuilder pb, File byomHome) {
+        File bin = rm.getBinDir();
+        Map<String, String> env = pb.environment();
+        env.put("HOME", byomHome.getAbsolutePath());
+        env.put("TMPDIR", rm.appContext().getCacheDir().getAbsolutePath());
+        env.put("SSL_CERT_FILE", rm.getCertFile().getAbsolutePath());
+        String inheritedPath = env.get("PATH");
+        env.put("PATH", bin.getAbsolutePath()
+                + (inheritedPath == null || inheritedPath.isEmpty() ? "" : ":" + inheritedPath));
+        env.put("LANG", "C.UTF-8");
+        env.put("LC_ALL", "C.UTF-8");
+        String tz = env.get("TZ");
+        if (tz == null || tz.trim().isEmpty()) {
+            env.put("TZ", resolveTimeZoneId());
+        }
+        String godebug = env.get("GODEBUG");
+        env.put("GODEBUG", godebug == null || godebug.isEmpty()
+                ? "netdns=go" : godebug + ",netdns=go");
+        env.remove("LD_LIBRARY_PATH");
         env.remove("LD_PRELOAD");
     }
 

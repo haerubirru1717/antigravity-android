@@ -9,6 +9,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.util.Log;
 
+import com.agy.runtime.RuntimeConfig;
 import com.agy.runtime.RuntimeManager;
 import com.agy.shell.ShizukuBridge;
 import com.agy.ui.MainActivity;
@@ -114,7 +115,9 @@ public final class CoreServerService extends Service {
             return;
         }
         final android.content.Context appCtx = context.getApplicationContext();
-        final int port = CoreRuntimeState.httpsPort > 0 ? CoreRuntimeState.httpsPort : 45157;
+        final int port = CoreRuntimeState.httpsPort > 0
+                ? CoreRuntimeState.httpsPort
+                : RuntimeConfig.httpsPort(appCtx);
         CoreRuntimeState.serverUrl = null;
         new Handler(Looper.getMainLooper()).post(() -> {
             MainActivity act = MainActivity.activeActivity;
@@ -128,8 +131,10 @@ public final class CoreServerService extends Service {
                 CoreRuntimeState.intentionalStop = true;
                 CoreServiceLauncher.stop(appCtx);
                 long deadline = System.currentTimeMillis() + 5000L;
+                boolean stoppedCleanly = false;
                 while (System.currentTimeMillis() < deadline) {
                     if (!CoreRuntimeState.serviceRunning && !CoreReadyProbe.isPortOpen(port, 150)) {
+                        stoppedCleanly = true;
                         break;
                     }
                     try {
@@ -137,6 +142,11 @@ public final class CoreServerService extends Service {
                     } catch (InterruptedException ignored) {
                         break;
                     }
+                }
+                if (!stoppedCleanly) {
+                    CoreRuntimeState.lastError = "Relaunch aborted: previous core instance did not stop within 5000ms (port " + port + ")";
+                    Log.e(TAG, CoreRuntimeState.lastError);
+                    return;
                 }
                 try {
                     Thread.sleep(250L);
@@ -223,7 +233,9 @@ public final class CoreServerService extends Service {
         }
         CoreRuntimeState.wakeLockHeld = false;
         CoreRuntimeState.serverUrl = null;
-        CoreRuntimeState.lastError = null;
+        if (CoreRuntimeState.intentionalStop) {
+            CoreRuntimeState.lastError = null;
+        }
         CoreRuntimeState.restarting = false;
         super.onDestroy();
     }

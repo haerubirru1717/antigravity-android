@@ -28,6 +28,11 @@ for tool in "$TOOLS_SRC_DIR"/*; do
             log "  skipping tools/start-antigravity (Termux-only, unused)"
             continue
             ;;
+        agy-byom-linux-arm64)
+            if [ "${DEV_MODE:-0}" -ne 1 ]; then
+                die "agy-byom-linux-arm64 is only allowed in --dev builds"
+            fi
+            ;;
     esac
     cp -f "$tool" "$RT/bin/"
 done
