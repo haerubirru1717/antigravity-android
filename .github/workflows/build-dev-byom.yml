@@ -16,6 +16,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Go 1.26 for agy-byom Android DNS build
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+
       - name: Configure Android build-tools on PATH
         shell: bash
         run: |
@@ -24,21 +29,76 @@ jobs:
           echo "Using build-tools: $BT_DIR"
           echo "$BT_DIR" >> "$GITHUB_PATH"
 
-      - name: Verify non-dev build guard rejects BYOM binary
+      - name: Verify shell syntax
         shell: bash
         run: |
           set -euo pipefail
           bash -n build.sh build/phases/04-runtime.sh
 
-      - name: Download & verify agy-byom v1.5.13 ARM64 gateway
+      - name: Build agy-byom v1.5.13 ARM64 with Android etc/resolv.conf DNS resolver
         shell: bash
         run: |
           set -euo pipefail
-          bin="core/tools/agy-byom-linux-arm64"
-          curl -fLsS --retry 3 -o "$bin" \
-            "https://github.com/minhdevtry/agy-byom/releases/download/v1.5.13/agy-byom-linux-arm64"
-          sha256sum -c ci/agy-byom-v1.5.13.sha256
-          chmod 755 "$bin"
+          WORK_DIR="$(mktemp -d)"
+          git clone --depth 1 --branch v1.5.13 https://github.com/minhdevtry/agy-byom.git "$WORK_DIR/agy-byom"
+          cat > "$WORK_DIR/agy-byom/cmd/agy-byom/dns_android.go" <<'EOF'
+          package main
+
+          import (
+          	"context"
+          	"net"
+          	"os"
+          	"strings"
+          	"time"
+          )
+
+          func readAndroidNameservers() []string {
+          	var out []string
+          	for _, p := range []string{"etc/resolv.conf", "/etc/resolv.conf"} {
+          		raw, err := os.ReadFile(p)
+          		if err != nil {
+          			continue
+          		}
+          		for _, line := range strings.Split(string(raw), "\n") {
+          			fields := strings.Fields(line)
+          			if len(fields) >= 2 && fields[0] == "nameserver" {
+          				ip := strings.TrimSpace(fields[1])
+          				if ip != "" && ip != "::1" && ip != "127.0.0.1" {
+          					out = append(out, net.JoinHostPort(ip, "53"))
+          				}
+          			}
+          		}
+          		if len(out) > 0 {
+          			break
+          		}
+          	}
+          	out = append(out, "8.8.8.8:53", "1.1.1.1:53")
+          	return out
+          }
+
+          func init() {
+          	net.DefaultResolver = &net.Resolver{
+          		PreferGo: true,
+          		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+          			d := net.Dialer{Timeout: 4 * time.Second}
+          			var lastErr error
+          			for _, ns := range readAndroidNameservers() {
+          				conn, err := d.DialContext(ctx, network, ns)
+          				if err == nil {
+          					return conn, nil
+          				}
+          				lastErr = err
+          			}
+          			return nil, lastErr
+          		},
+          	}
+          }
+          EOF
+          OUT_BIN="$PWD/core/tools/agy-byom-linux-arm64"
+          (cd "$WORK_DIR/agy-byom" && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT_BIN" ./cmd/agy-byom)
+          chmod 755 "$OUT_BIN"
+          file "$OUT_BIN"
+          rm -rf "$WORK_DIR"
 
       - name: Build Antigravity Dev APK with BYOM (--dev)
         shell: bash

@@ -63,7 +63,9 @@ public final class ByomGatewayLauncher {
                 "--config", configFile.getAbsolutePath(),
                 "--port", String.valueOf(GATEWAY_PORT)
         );
-        pb.directory(byomDir);
+        // CWD = filesDir so agy-byom's Android DNS resolver reads etc/resolv.conf
+        // maintained live by NetworkConfigWriter.
+        pb.directory(filesDir);
         pb.redirectErrorStream(true);
         CoreEnvironment.applyForByomGateway(runtime, pb, byomDir);
 
