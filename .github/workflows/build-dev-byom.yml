@@ -41,19 +41,44 @@ jobs:
           set -euo pipefail
           WORK_DIR="$(mktemp -d)"
           git clone --depth 1 --branch v1.5.13 https://github.com/minhdevtry/agy-byom.git "$WORK_DIR/agy-byom"
-          cat > "$WORK_DIR/agy-byom/cmd/agy-byom/dns_android.go" <<'EOF'
+          # IMPORTANT: Do NOT name this file *_android.go! Go treats *_android.go as
+          # GOOS=android and silently excludes it when building with GOOS=linux.
+          cat > "$WORK_DIR/agy-byom/cmd/agy-byom/android_dns_fix.go" <<'EOF'
           package main
 
           import (
           	"context"
+          	"fmt"
           	"net"
           	"os"
           	"strings"
+          	"sync/atomic"
           	"time"
           )
 
+          const androidDnsFixSentinel = "agy-android-dns-fix-v1"
+
+          var androidDnsCounter atomic.Uint32
+
           func readAndroidNameservers() []string {
-          	var out []string
+          	var v4, v6 []string
+          	seen := make(map[string]bool)
+          	add := func(ip string) {
+          		ip = strings.TrimSpace(ip)
+          		if ip == "" || ip == "::1" || ip == "127.0.0.1" {
+          			return
+          		}
+          		hp := net.JoinHostPort(ip, "53")
+          		if seen[hp] {
+          			return
+          		}
+          		seen[hp] = true
+          		if strings.Contains(ip, ":") {
+          			v6 = append(v6, hp)
+          		} else {
+          			v4 = append(v4, hp)
+          		}
+          	}
           	for _, p := range []string{"etc/resolv.conf", "/etc/resolv.conf"} {
           		raw, err := os.ReadFile(p)
           		if err != nil {
@@ -62,17 +87,23 @@ jobs:
           		for _, line := range strings.Split(string(raw), "\n") {
           			fields := strings.Fields(line)
           			if len(fields) >= 2 && fields[0] == "nameserver" {
-          				ip := strings.TrimSpace(fields[1])
-          				if ip != "" && ip != "::1" && ip != "127.0.0.1" {
-          					out = append(out, net.JoinHostPort(ip, "53"))
-          				}
+          				add(fields[1])
           			}
           		}
-          		if len(out) > 0 {
+          		if len(v4)+len(v6) > 0 {
           			break
           		}
           	}
-          	out = append(out, "8.8.8.8:53", "1.1.1.1:53")
+          	// Prioritize IPv4 nameservers, then public IPv4 fallbacks, then IPv6.
+          	out := make([]string, 0, len(v4)+len(v6)+2)
+          	out = append(out, v4...)
+          	for _, fb := range []string{"8.8.8.8:53", "1.1.1.1:53"} {
+          		if !seen[fb] {
+          			seen[fb] = true
+          			out = append(out, fb)
+          		}
+          	}
+          	out = append(out, v6...)
           	return out
           }
 
@@ -80,24 +111,39 @@ jobs:
           	net.DefaultResolver = &net.Resolver{
           		PreferGo: true,
           		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+          			servers := readAndroidNameservers()
+          			if len(servers) == 0 {
+          				return nil, fmt.Errorf("%s: no nameservers available", androidDnsFixSentinel)
+          			}
+          			start := int(androidDnsCounter.Add(1)-1) % len(servers)
           			d := net.Dialer{Timeout: 4 * time.Second}
           			var lastErr error
-          			for _, ns := range readAndroidNameservers() {
+          			for i := 0; i < len(servers); i++ {
+          				ns := servers[(start+i)%len(servers)]
           				conn, err := d.DialContext(ctx, network, ns)
           				if err == nil {
           					return conn, nil
           				}
           				lastErr = err
           			}
-          			return nil, lastErr
+          			return nil, fmt.Errorf("%s: %w", androidDnsFixSentinel, lastErr)
           		},
           	}
           }
           EOF
           OUT_BIN="$PWD/core/tools/agy-byom-linux-arm64"
-          (cd "$WORK_DIR/agy-byom" && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT_BIN" ./cmd/agy-byom)
+          (
+            cd "$WORK_DIR/agy-byom"
+            # Verify Go actually includes android_dns_fix.go for GOOS=linux GOARCH=arm64
+            GO_FILES="$(CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go list -f '{{range .GoFiles}}{{.}}{{"\n"}}{{end}}' ./cmd/agy-byom)"
+            echo "$GO_FILES" | grep -qx 'android_dns_fix.go' || { echo "ERROR: android_dns_fix.go excluded by Go build!"; exit 1; }
+            CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT_BIN" ./cmd/agy-byom
+          )
           chmod 755 "$OUT_BIN"
           file "$OUT_BIN"
+          # Verify sentinel string is linked into the compiled binary
+          grep -aq "agy-android-dns-fix-v1" "$OUT_BIN" || { echo "ERROR: android DNS fix sentinel missing from binary!"; exit 1; }
+          echo "Verified: android_dns_fix.go compiled and linked (agy-android-dns-fix-v1 present)"
           rm -rf "$WORK_DIR"
 
       - name: Build Antigravity Dev APK with BYOM (--dev)
@@ -115,8 +161,15 @@ jobs:
           apksigner verify "$apk"
           aapt dump badging "$apk" > /tmp/dev-badging
           grep -q "^package: name='com.agy.dev'" /tmp/dev-badging
-          unzip -p "$apk" assets/runtime/bin/agy-byom-linux-arm64 | cmp - core/tools/agy-byom-linux-arm64
-          unzip -p "$apk" assets/runtime/manifest.json | grep -q "bin/agy-byom-linux-arm64"
+          TMP_BIN="$(mktemp)"
+          unzip -p "$apk" assets/runtime/bin/agy-byom-linux-arm64 > "$TMP_BIN"
+          cmp "$TMP_BIN" core/tools/agy-byom-linux-arm64
+          grep -aq "agy-android-dns-fix-v1" "$TMP_BIN"
+          rm -f "$TMP_BIN"
+          TMP_MAN="$(mktemp)"
+          unzip -p "$apk" assets/runtime/manifest.json > "$TMP_MAN"
+          grep -q "bin/agy-byom-linux-arm64" "$TMP_MAN"
+          rm -f "$TMP_MAN"
 
       - name: Upload antigravity-dev-byom.apk artifact
         uses: actions/upload-artifact@v4
