@@ -25,16 +25,18 @@ public final class TermuxPrefixRewriter {
 
     public static void rewrite(File prefix) {
         String newPrefix = prefix.getAbsolutePath();
+        File filesDir = prefix.getParentFile();
+        String newFiles = filesDir != null ? filesDir.getAbsolutePath() : null;
         int rewritten = 0;
         for (String dir : EnvPaths.SCRIPT_DIRS) {
-            rewritten += rewriteIn(new File(prefix, dir), newPrefix);
+            rewritten += rewriteIn(new File(prefix, dir), newPrefix, newFiles);
         }
         if (rewritten > 0) {
             Log.i(TAG, "rewrote termux paths in " + rewritten + " file(s) -> " + newPrefix);
         }
     }
 
-    private static int rewriteIn(File dir, String newPrefix) {
+    private static int rewriteIn(File dir, String newPrefix, String newFiles) {
         File[] children = dir.listFiles();
         if (children == null) {
             return 0;
@@ -45,15 +47,15 @@ public final class TermuxPrefixRewriter {
                 continue;
             }
             if (child.isDirectory()) {
-                rewritten += rewriteIn(child, newPrefix);
-            } else if (child.isFile() && rewriteFile(child, newPrefix)) {
+                rewritten += rewriteIn(child, newPrefix, newFiles);
+            } else if (child.isFile() && rewriteFile(child, newPrefix, newFiles)) {
                 rewritten++;
             }
         }
         return rewritten;
     }
 
-    private static boolean rewriteFile(File file, String newPrefix) {
+    private static boolean rewriteFile(File file, String newPrefix, String newFiles) {
         byte[] full;
         try (InputStream in = new FileInputStream(file)) {
             full = IoUtil.readAllBytes(in);
@@ -70,6 +72,10 @@ public final class TermuxPrefixRewriter {
         }
         String replaced = EnvPaths.TERMUX_ANY_PREFIX.matcher(content)
                 .replaceAll(Matcher.quoteReplacement(newPrefix));
+        if (newFiles != null) {
+            replaced = EnvPaths.TERMUX_ANY_FILES.matcher(replaced)
+                    .replaceAll(Matcher.quoteReplacement(newFiles));
+        }
         if (replaced.equals(content)) {
             return false;
         }

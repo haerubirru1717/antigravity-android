@@ -879,7 +879,112 @@ fn install_entries_parallel_download(
     Ok(())
 }
 
-fn cmd_install(cfg: &PkgConfig, raw_args: &[String]) -> i32 {
+fn plan_install_entries(
+    pkg_db: &Path,
+    catalog: &RepoCatalog,
+    req: &[String],
+    reinstall: bool,
+) -> Vec<PkgEntry> {
+    let req_canonical: HashSet<String> = req
+        .iter()
+        .map(|r| {
+            if catalog.by_name.contains_key(r) {
+                r.clone()
+            } else if let Some(p) = catalog.by_provides.get(r) {
+                p.name.clone()
+            } else {
+                r.clone()
+            }
+        })
+        .collect();
+
+    let order = catalog.resolve_install_order(req);
+    let mut to_install = Vec::new();
+
+    for n in order {
+        let Some(entry) = catalog.by_name.get(&n) else {
+            continue;
+        };
+        if db_exists(pkg_db, &n) {
+            let cur_ver = db_get(pkg_db, &n, "version").unwrap_or_default();
+            let outdated = !entry.version.is_empty()
+                && (cur_ver.is_empty() || deb_vercmp(&entry.version, &cur_ver) > 0);
+            if outdated {
+                log_info(&format!(
+                    "upgrading: {n} ({} -> {})",
+                    if cur_ver.is_empty() { "unknown" } else { &cur_ver },
+                    entry.version
+                ));
+            } else if reinstall && req_canonical.contains(&n) {
+                log_info(&format!("reinstalling: {n} ({})", entry.version));
+            } else {
+                log_info(&format!("already installed: {n}"));
+                continue;
+            }
+        }
+        to_install.push(entry.clone());
+    }
+    to_install
+}
+
+fn plan_upgrade_entries(pkg_db: &Path, catalog: &RepoCatalog) -> Vec<PkgEntry> {
+    let mut upgrade_roots: Vec<String> = Vec::new();
+    if let Ok(rd) = fs::read_dir(pkg_db) {
+        let mut meta_names: Vec<String> = rd
+            .flatten()
+            .filter_map(|e| {
+                let s = e.file_name().to_string_lossy().into_owned();
+                s.strip_suffix(".meta").map(|b| b.to_string())
+            })
+            .collect();
+        meta_names.sort();
+
+        for name in meta_names {
+            let cur_ver = db_get(pkg_db, &name, "version").unwrap_or_default();
+            if let Some(repo_entry) = catalog.by_name.get(&name) {
+                if !repo_entry.version.is_empty()
+                    && (cur_ver.is_empty() || deb_vercmp(&repo_entry.version, &cur_ver) > 0)
+                {
+                    upgrade_roots.push(name);
+                }
+            }
+        }
+    }
+
+    if upgrade_roots.is_empty() {
+        return Vec::new();
+    }
+
+    let order = catalog.resolve_install_order(&upgrade_roots);
+    let mut to_upgrade: Vec<PkgEntry> = Vec::new();
+    for n in order {
+        let Some(repo_entry) = catalog.by_name.get(&n) else {
+            continue;
+        };
+        if !db_exists(pkg_db, &n) {
+            log_info(&format!(
+                "installing new dependency: {n} ({})",
+                repo_entry.version
+            ));
+            to_upgrade.push(repo_entry.clone());
+        } else {
+            let cur_ver = db_get(pkg_db, &n, "version").unwrap_or_default();
+            if !repo_entry.version.is_empty()
+                && (cur_ver.is_empty() || deb_vercmp(&repo_entry.version, &cur_ver) > 0)
+            {
+                log_info(&format!(
+                    "upgrade available: {n} ({} -> {})",
+                    if cur_ver.is_empty() { "unknown" } else { &cur_ver },
+                    repo_entry.version
+                ));
+                to_upgrade.push(repo_entry.clone());
+            }
+        }
+    }
+    to_upgrade
+}
+
+fn cmd_install(cfg: &PkgConfig, raw_args: &[String], force_reinstall: bool) -> i32 {
     cfg.ensure_dirs();
     db_sync_dpkg(cfg);
     let catalog = RepoCatalog::load_from_index(&cfg.pkg_index, false);
@@ -888,6 +993,7 @@ fn cmd_install(cfg: &PkgConfig, raw_args: &[String]) -> i32 {
         return 1;
     }
 
+    let reinstall = force_reinstall || raw_args.iter().any(|a| a == "--reinstall");
     let mut req = filter_pkg_args(raw_args);
     if req.is_empty() {
         eprintln!("pkg: error: install: need package name(s)");
@@ -911,22 +1017,8 @@ fn cmd_install(cfg: &PkgConfig, raw_args: &[String]) -> i32 {
         }
     }
 
-    let order = catalog.resolve_install_order(&req);
-    let mut to_install = Vec::new();
-    let mut refresh_repos = false;
-
-    for n in order {
-        if db_exists(&cfg.pkg_db, &n) {
-            log_info(&format!("already installed: {n}"));
-            continue;
-        }
-        if let Some(entry) = catalog.by_name.get(&n) {
-            if n.ends_with("-repo") {
-                refresh_repos = true;
-            }
-            to_install.push(entry.clone());
-        }
-    }
+    let to_install = plan_install_entries(&cfg.pkg_db, &catalog, &req, reinstall);
+    let refresh_repos = to_install.iter().any(|e| e.name.ends_with("-repo"));
 
     if let Err(msg) = install_entries_parallel_download(cfg, &catalog, &to_install) {
         eprintln!("pkg: error: {msg}");
@@ -950,34 +1042,7 @@ fn cmd_upgrade(cfg: &PkgConfig) -> i32 {
         return 1;
     }
 
-    let mut to_upgrade: Vec<PkgEntry> = Vec::new();
-    if let Ok(rd) = fs::read_dir(&cfg.pkg_db) {
-        let mut meta_names: Vec<String> = rd
-            .flatten()
-            .filter_map(|e| {
-                let s = e.file_name().to_string_lossy().into_owned();
-                s.strip_suffix(".meta").map(|b| b.to_string())
-            })
-            .collect();
-        meta_names.sort();
-
-        for name in meta_names {
-            let cur_ver = match db_get(&cfg.pkg_db, &name, "version") {
-                Some(v) => v,
-                None => continue,
-            };
-            if let Some(repo_entry) = catalog.by_name.get(&name) {
-                if !repo_entry.version.is_empty() && deb_vercmp(&repo_entry.version, &cur_ver) > 0 {
-                    log_info(&format!(
-                        "upgrade available: {name} ({cur_ver} -> {})",
-                        repo_entry.version
-                    ));
-                    to_upgrade.push(repo_entry.clone());
-                }
-            }
-        }
-    }
-
+    let to_upgrade = plan_upgrade_entries(&cfg.pkg_db, &catalog);
     if to_upgrade.is_empty() {
         log_info("all packages are up to date");
         return 0;
@@ -990,9 +1055,6 @@ fn cmd_upgrade(cfg: &PkgConfig) -> i32 {
         names_list.join(" ")
     ));
 
-    for e in &to_upgrade {
-        db_remove(&cfg.pkg_db, &e.name);
-    }
     if let Err(msg) = install_entries_parallel_download(cfg, &catalog, &to_upgrade) {
         eprintln!("pkg: error: {msg}");
         return 1;
@@ -1256,6 +1318,7 @@ fn cmd_help(cfg: &PkgConfig) {
 pub fn run(args: &[String]) -> i32 {
     let cfg = PkgConfig::load();
     let mut i = 0usize;
+    let mut force_reinstall = false;
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
@@ -1265,6 +1328,10 @@ pub fn run(args: &[String]) -> i32 {
             "-v" | "--version" => {
                 println!("pkg {PKG_VERSION}");
                 return 0;
+            }
+            "--reinstall" => {
+                force_reinstall = true;
+                i += 1;
             }
             "-o" | "--option" | "-t" | "--target-release" => {
                 i = (i + 2).min(args.len());
@@ -1286,7 +1353,7 @@ pub fn run(args: &[String]) -> i32 {
     match cmd {
         "update" => cmd_update(&cfg),
         "upgrade" | "dist-upgrade" | "full-upgrade" => cmd_upgrade(&cfg),
-        "install" | "add" => cmd_install(&cfg, rest),
+        "install" | "add" => cmd_install(&cfg, rest, force_reinstall),
         "remove" | "uninstall" | "purge" | "delete" => cmd_remove(&cfg, rest),
         "clean" | "autoclean" | "autoremove" => cmd_clean(&cfg),
         "list" | "list-all" => cmd_list_or_search(&cfg, rest.first().map(|s| s.as_str()), false),
@@ -1353,6 +1420,85 @@ mod tests {
         assert_eq!(ch, "stable");
         assert_eq!(comp, "main");
         assert_eq!(arch, "aarch64");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_install_upgrades_outdated_dependencies_and_reinstall() {
+        let tmp = env::temp_dir().join(format!("agy_box_pkg_dep_upg_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let idx_dir = tmp.join("index");
+        let db_dir = tmp.join("installed");
+        fs::create_dir_all(&idx_dir).unwrap();
+        fs::create_dir_all(&db_dir).unwrap();
+
+        let repo_stanzas = "\
+Package: zlib
+Version: 1.3.1
+Architecture: aarch64
+Filename: pool/main/z/zlib/zlib_1.3.1_aarch64.deb
+
+Package: openssl3
+Version: 3.6.5
+Architecture: aarch64
+Depends: zlib
+Filename: pool/main/o/openssl3/openssl3_3.6.5_aarch64.deb
+
+Package: openssl
+Version: 1:4.1.1
+Architecture: aarch64
+Depends: openssl3, zlib
+Pre-Depends: openssl3
+Filename: pool/main/o/openssl/openssl_1:4.1.1_aarch64.deb
+
+Package: libcurl
+Version: 8.24.0-1
+Architecture: aarch64
+Depends: openssl (>= 1:4.1.1), zlib
+Pre-Depends: openssl (>= 1:4.1.1)
+Filename: pool/main/libc/libcurl/libcurl_8.24.0-1_aarch64.deb
+
+Package: git
+Version: 2.98.0
+Architecture: aarch64
+Depends: libcurl, openssl, zlib
+Filename: pool/main/g/git/git_2.98.0_aarch64.deb
+";
+        fs::write(idx_dir.join("repo.1.Packages"), repo_stanzas).unwrap();
+        let catalog = RepoCatalog::load_from_index(&idx_dir, true);
+
+        // Simulate bootstrap state: zlib up-to-date, openssl 1:3.6.3 & libcurl 8.22.0 outdated, openssl3 missing
+        db_put(&db_dir, "zlib", "1.3.1", "aarch64", &[]).unwrap();
+        db_put(&db_dir, "openssl", "1:3.6.3", "aarch64", &[]).unwrap();
+        db_put(&db_dir, "libcurl", "8.22.0", "aarch64", &[]).unwrap();
+
+        let planned = plan_install_entries(&db_dir, &catalog, &["git".to_string()], false);
+        let planned_names: Vec<&str> = planned.iter().map(|e| e.name.as_str()).collect();
+        // zlib is skipped (already 1.3.1), while openssl3 (new), openssl (1:3.6.3 -> 1:4.1.1),
+        // libcurl (8.22.0 -> 8.24.0-1), and git (new) MUST all be scheduled in topological order!
+        assert_eq!(
+            planned_names,
+            vec!["openssl3", "openssl", "libcurl", "git"]
+        );
+
+        // Once all are at latest version, normal install skips git, while --reinstall schedules git
+        db_put(&db_dir, "openssl3", "3.6.5", "aarch64", &[]).unwrap();
+        db_put(&db_dir, "openssl", "1:4.1.1", "aarch64", &[]).unwrap();
+        db_put(&db_dir, "libcurl", "8.24.0-1", "aarch64", &[]).unwrap();
+        db_put(&db_dir, "git", "2.98.0", "aarch64", &[]).unwrap();
+
+        assert!(plan_install_entries(&db_dir, &catalog, &["git".to_string()], false).is_empty());
+        let reinstall_plan = plan_install_entries(&db_dir, &catalog, &["git".to_string()], true);
+        assert_eq!(reinstall_plan.len(), 1);
+        assert_eq!(reinstall_plan[0].name, "git");
+
+        // Also test plan_upgrade_entries pulls newly added dependency (openssl3) when upgrading openssl
+        db_remove(&db_dir, "openssl3");
+        db_put(&db_dir, "openssl", "1:3.6.3", "aarch64", &[]).unwrap();
+        let upg_plan = plan_upgrade_entries(&db_dir, &catalog);
+        let upg_names: Vec<&str> = upg_plan.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(upg_names, vec!["openssl3", "openssl"]);
 
         let _ = fs::remove_dir_all(&tmp);
     }

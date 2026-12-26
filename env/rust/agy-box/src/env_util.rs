@@ -375,6 +375,11 @@ pub fn sync_runtime_bridges(prefix: &Path) {
     let agy_box_bin = prefix_bin.join("agy-box");
     let _has_agy_box = is_executable(&agy_box_bin);
     let prefix_str = prefix.to_string_lossy();
+    let home_str = files_dir.to_string_lossy();
+    let app_root_str = files_dir
+        .parent()
+        .map(|p| p.to_string_lossy())
+        .unwrap_or_else(|| home_str.clone());
     let rbin_str = rbin.to_string_lossy();
     let mut count = 0usize;
 
@@ -406,7 +411,10 @@ pub fn sync_runtime_bridges(prefix: &Path) {
              # AGY bridge -> bionic $PREFIX/bin/{name}\n\
              PREFIX='{prefix_str}'\n\
              export PREFIX\n\
-             export HOME=\"$(dirname \"$PREFIX\")\"\n\
+             export HOME='{home_str}'\n\
+             export TERMUX__PREFIX=\"$PREFIX\"\n\
+             export TERMUX__ROOTFS=\"$HOME\"\n\
+             export TERMUX_APP__DATA_DIR='{app_root_str}'\n\
              export ANTIGRAVITY_APP_DATA_DIR=\"$HOME/.gemini/antigravity-app\"\n\
              export TMPDIR=\"$PREFIX/tmp\"\n\
              export JDK_JAVA_OPTIONS=\"-Duser.home=$HOME -Djava.io.tmpdir=$PREFIX/tmp\"\n\
@@ -426,6 +434,10 @@ pub fn sync_runtime_bridges(prefix: &Path) {
              export OPENSSL_CONF=\"$PREFIX/etc/tls/openssl.cnf\"\n\
              export SSL_CERT_FILE=\"$PREFIX/etc/tls/cert.pem\"\n\
              export CURL_CA_BUNDLE=\"$PREFIX/etc/tls/cert.pem\"\n\
+             export GIT_SSL_CAINFO=\"$PREFIX/etc/tls/cert.pem\"\n\
+             export GIT_CONFIG_NOSYSTEM=\"1\"\n\
+             export GIT_EXEC_PATH=\"$PREFIX/libexec/git-core\"\n\
+             export GIT_TEMPLATE_DIR=\"$PREFIX/share/git-core/templates\"\n\
              if [ -x \"$PREFIX/bin/{name}\" ]; then\n\
                exec \"$PREFIX/bin/{name}\" \"$@\"\n\
              else\n\
@@ -437,7 +449,7 @@ pub fn sync_runtime_bridges(prefix: &Path) {
         }
     }
 
-    let marker = format!("12\n{}\n{}\n", prefix_str, count);
+    let marker = format!("14\n{}\n{}\n", prefix_str, count);
     let _ = fs::write(rbin.join(".agy-bridges"), marker);
 }
 

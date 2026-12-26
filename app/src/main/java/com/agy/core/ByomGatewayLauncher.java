@@ -63,11 +63,11 @@ public final class ByomGatewayLauncher {
                 "--config", configFile.getAbsolutePath(),
                 "--port", String.valueOf(GATEWAY_PORT)
         );
-        // CWD = filesDir so agy-byom's Android DNS resolver reads etc/resolv.conf
-        // maintained live by NetworkConfigWriter.
+        // CWD and HOME = filesDir so agy-byom reads etc/resolv.conf and shares ~/.gemini,
+        // ~/.codex, and ~/.kiro with language_server, while --config stays in filesDir/byom/config.json.
         pb.directory(filesDir);
         pb.redirectErrorStream(true);
-        CoreEnvironment.applyForByomGateway(runtime, pb, byomDir);
+        CoreEnvironment.applyForByomGateway(runtime, pb, filesDir);
 
         final Process proc = pb.start();
         final String expectedBanner = "listening on http://127.0.0.1:" + GATEWAY_PORT;

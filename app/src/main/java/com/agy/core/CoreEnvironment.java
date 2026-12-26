@@ -118,10 +118,12 @@ public final class CoreEnvironment {
     }
 
     /** Builds a minimal, isolated environment for the local agy-byom gateway child process. */
-    public static void applyForByomGateway(RuntimeManager rm, ProcessBuilder pb, File byomHome) {
+    public static void applyForByomGateway(RuntimeManager rm, ProcessBuilder pb, File homeDir) {
         File bin = rm.getBinDir();
         Map<String, String> env = pb.environment();
-        env.put("HOME", byomHome.getAbsolutePath());
+        env.put("HOME", homeDir.getAbsolutePath());
+        env.put("XDG_CONFIG_HOME", new File(homeDir, ".config").getAbsolutePath());
+        env.put("XDG_DATA_HOME", new File(homeDir, ".local/share").getAbsolutePath());
         env.put("TMPDIR", rm.appContext().getCacheDir().getAbsolutePath());
         env.put("SSL_CERT_FILE", rm.getCertFile().getAbsolutePath());
         String inheritedPath = env.get("PATH");

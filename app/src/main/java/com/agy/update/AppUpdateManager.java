@@ -114,9 +114,13 @@ public final class AppUpdateManager {
         return new File(getOtaDir(context), "update.json");
     }
 
+    private boolean isOfficialUpstreamPackage() {
+        return "com.agy".equals(appContext.getPackageName());
+    }
+
     public void attachWebView(WebView webView) {
         this.activeWebViewRef = new java.lang.ref.WeakReference<>(webView);
-        if (!initialAutoCheckScheduled) {
+        if (!initialAutoCheckScheduled && isOfficialUpstreamPackage()) {
             initialAutoCheckScheduled = true;
             mainHandler.postDelayed(() -> checkForUpdates(false), 10_000L);
         }
@@ -297,6 +301,14 @@ public final class AppUpdateManager {
         try {
             File apk = getStagedApkFile(appContext);
             File meta = getStagedMetaFile(appContext);
+            if (!isOfficialUpstreamPackage()) {
+                if (apk.exists()) apk.delete();
+                if (meta.exists()) meta.delete();
+                cancelUpdateReadyNotification();
+                this.stateType = STATE_IDLE;
+                this.targetVersion = null;
+                return;
+            }
             if (!apk.exists() && !meta.exists()) {
                 return;
             }
@@ -324,6 +336,13 @@ public final class AppUpdateManager {
     }
 
     public void checkForUpdates(final boolean manual) {
+        if (!isOfficialUpstreamPackage()) {
+            updateState(STATE_IDLE, null);
+            if (manual) {
+                showToast("Antigravity Dev updates are delivered via CI fork builds");
+            }
+            return;
+        }
         long now = System.currentTimeMillis();
         if (checkInFlight) {
             if (manual) {

@@ -49,6 +49,23 @@ jobs:
         run: |
           set -euo pipefail
           bash -n build.sh build/phases/04-runtime.sh
+          sh -n env/overlay/bin/rish core/tools/rish core/tools/xdg-open
+
+      - name: Test and cross-compile agy-box ARM64 (Rust + Android NDK)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "${ANDROID_NDK_HOME}" ]; then
+            ANDROID_NDK_HOME="$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/ndk/* | sort -V | tail -n 1)"
+            export ANDROID_NDK_HOME
+          fi
+          echo "Using ANDROID_NDK_HOME: $ANDROID_NDK_HOME"
+          rustup target add aarch64-linux-android
+          cargo test --manifest-path env/rust/agy-box/Cargo.toml
+          python3 env/rust/agy-box/build_android.py
+          grep -aq "GIT_EXEC_PATH" env/overlay/bin/agy-box || { echo "ERROR: GIT_EXEC_PATH missing from compiled agy-box!"; exit 1; }
+          grep -aq "TERMUX__PREFIX" env/overlay/bin/agy-box || { echo "ERROR: TERMUX__PREFIX missing from compiled agy-box!"; exit 1; }
+          grep -aq -- "--reinstall" env/overlay/bin/agy-box || { echo "ERROR: --reinstall missing from compiled agy-box!"; exit 1; }
 
       - name: Patch, test (go test -race), and build agy-byom v1.5.13 ARM64
         shell: bash
@@ -126,6 +143,22 @@ jobs:
           unzip -p "$apk" assets/runtime/manifest.json > "$TMP_MAN"
           grep -q "bin/agy-byom-linux-arm64" "$TMP_MAN"
           rm -f "$TMP_MAN"
+          TMP_BOX="$(mktemp)"
+          unzip -p "$apk" assets/env/overlay/bin/agy-box > "$TMP_BOX"
+          cmp "$TMP_BOX" env/overlay/bin/agy-box
+          grep -aq "GIT_EXEC_PATH" "$TMP_BOX"
+          grep -aq "TERMUX__PREFIX" "$TMP_BOX"
+          grep -aq -- "--reinstall" "$TMP_BOX"
+          rm -f "$TMP_BOX"
+          TMP_RISH1="$(mktemp)"
+          TMP_RISH2="$(mktemp)"
+          unzip -p "$apk" assets/env/overlay/bin/rish > "$TMP_RISH1"
+          unzip -p "$apk" assets/runtime/bin/rish > "$TMP_RISH2"
+          cmp "$TMP_RISH1" env/overlay/bin/rish
+          cmp "$TMP_RISH2" core/tools/rish
+          ! grep -Fq 'export RISH_APPLICATION_ID="com.agy"' "$TMP_RISH1"
+          ! grep -Fq 'export RISH_APPLICATION_ID="com.agy"' "$TMP_RISH2"
+          rm -f "$TMP_RISH1" "$TMP_RISH2"
 
       - name: Upload antigravity-dev-byom.apk artifact
         uses: actions/upload-artifact@v4

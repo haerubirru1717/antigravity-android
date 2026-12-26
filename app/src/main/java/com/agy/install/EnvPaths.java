@@ -42,6 +42,9 @@ public final class EnvPaths {
      */
     public static final Pattern TERMUX_ANY_PREFIX =
             Pattern.compile("/data/(?:data|user/[0-9]+)/com\\.[^/]*/files/usr");
+    /** Matches any Android app-private files root (including non-/usr subpaths like runtime/bin or .gemini). */
+    public static final Pattern TERMUX_ANY_FILES =
+            Pattern.compile("/data/(?:data|user/[0-9]+)/com\\.[^/]*/files(?=/|[\"'`\\s),;]|$)");
     /** Cheap prefilter before running the regex over a whole file. */
     public static final String PREFIX_MARKER = "/data/";
     /** Directory that holds the reusable post-install path fixer. */

@@ -1,8 +1,10 @@
 #!/system/bin/sh
 BASEDIR=$(dirname "$0")
+ABS_BASEDIR=$(cd "$BASEDIR" 2>/dev/null && pwd || printf '%s' "$BASEDIR")
 AGY_DEX=""
 SHIZUKU_DEX=""
-for d in "$BASEDIR" "$BASEDIR/../share/rish" "$PREFIX/share/rish" "$PREFIX/../runtime/bin" "/data/user/0/com.agy/files/runtime/bin" "/data/data/com.agy/files/runtime/bin"; do
+for d in "$ABS_BASEDIR" "$ABS_BASEDIR/../share/rish" "$ABS_BASEDIR/../../runtime/bin" "$PREFIX/share/rish" "$PREFIX/../runtime/bin" "$HOME/runtime/bin"; do
+  [ -z "$d" ] && continue
   if [ -z "$AGY_DEX" ] && [ -f "$d/rish_agy.dex" ]; then
     AGY_DEX="$d/rish_agy.dex"
   fi
@@ -33,6 +35,24 @@ if [ "$SDK" -ge 34 ]; then
   fi
 fi
 
-# Bundled with the AGY app: default to its own package id.
-[ -z "$RISH_APPLICATION_ID" ] && export RISH_APPLICATION_ID="com.agy"
+# Bundled with the AGY app: resolve owning package dynamically from runtime path.
+if [ -z "$RISH_APPLICATION_ID" ]; then
+  _DETECT_PKG=""
+  for _cand in "$DEX" "$ABS_BASEDIR" "$PREFIX" "$HOME"; do
+    case "$_cand" in
+      */com.*/files|*/com.*/files/*)
+        _tail="${_cand%/files*}"
+        _cand_pkg="${_tail##*/}"
+        case "$_cand_pkg" in
+          com.*)
+            _DETECT_PKG="$_cand_pkg"
+            break
+            ;;
+        esac
+        ;;
+    esac
+  done
+  export RISH_APPLICATION_ID="${_DETECT_PKG:-com.agy}"
+  unset _DETECT_PKG _cand _cand_pkg _tail
+fi
 exec env -u LD_PRELOAD -u LD_LIBRARY_PATH /system/bin/app_process -Djava.class.path="$DEX" /system/bin --nice-name=rish "$MAIN_CLASS" "$@"

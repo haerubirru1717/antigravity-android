@@ -48,9 +48,23 @@ public final class ShellBridgeInstaller {
     /** Records which prefix the bulk bridges were generated for. Bump when the
      *  bridge script format changes so a warm launch regenerates them once. */
     private static final String BRIDGE_MARKER = ".agy-bridges";
-    private static final int BRIDGE_FORMAT = 13;
+    private static final int BRIDGE_FORMAT = 14;
 
     private ShellBridgeInstaller() {
+    }
+
+    private static String buildTermuxAndGitEnvSnippet(File filesDir) {
+        File appRoot = (filesDir != null && filesDir.getParentFile() != null)
+                ? filesDir.getParentFile() : filesDir;
+        String appRootQuoted = appRoot != null
+                ? ShellQuote.quote(appRoot.getAbsolutePath()) : "\"$HOME\"";
+        return "export TERMUX__PREFIX=\"$PREFIX\"\n"
+                + "export TERMUX__ROOTFS=\"$HOME\"\n"
+                + "export TERMUX_APP__DATA_DIR=" + appRootQuoted + "\n"
+                + "export GIT_SSL_CAINFO=\"$PREFIX/etc/tls/cert.pem\"\n"
+                + "export GIT_CONFIG_NOSYSTEM=\"1\"\n"
+                + "export GIT_EXEC_PATH=\"$PREFIX/libexec/git-core\"\n"
+                + "export GIT_TEMPLATE_DIR=\"$PREFIX/share/git-core/templates\"\n";
     }
 
     private static String buildLdPreloadSnippet() {
@@ -126,6 +140,7 @@ public final class ShellBridgeInstaller {
                 + "export OPENSSL_CONF=\"$PREFIX/etc/tls/openssl.cnf\"\n"
                 + "export SSL_CERT_FILE=\"$PREFIX/etc/tls/cert.pem\"\n"
                 + "export CURL_CA_BUNDLE=\"$PREFIX/etc/tls/cert.pem\"\n"
+                + buildTermuxAndGitEnvSnippet(filesDir)
                 + "if [ -x \"$PREFIX/bin/node\" ]; then\n"
                 + "  exec \"$PREFIX/bin/node\" \"$@\"\n"
                 + "fi\n"
@@ -463,9 +478,10 @@ public final class ShellBridgeInstaller {
             Log.w(TAG, "prefix bash missing (" + prefixBash + "); keeping fallback shell bridges");
             return;
         }
+        boolean patchToStockAgy = "com.agy".equals(rm.appContext().getPackageName());
         writeAgyBashrc(prefix, bin);
-        patchTermuxBinaryPrefixInPlace(prefixBash);
-        patchTermuxBinaryPrefixInPlace(new File(prefix, "lib/libtermux-exec.so"));
+        syncTermuxBinaryPrefixInPlace(prefixBash, patchToStockAgy);
+        syncTermuxBinaryPrefixInPlace(new File(prefix, "lib/libtermux-exec.so"), patchToStockAgy);
         writeBridge(new File(bin, "bash"), prefix, "bash");
         writeBridge(new File(bin, "sh"), prefix, "bash");
         writeNpmShims(bin, prefix);
@@ -483,7 +499,7 @@ public final class ShellBridgeInstaller {
                         continue;
                     }
                     if (!"agy-box".equals(name)) {
-                        patchTermuxBinaryPrefixInPlace(toolFile);
+                        syncTermuxBinaryPrefixInPlace(toolFile, patchToStockAgy);
                     }
                     writeBridge(new File(bin, name), prefix, name);
                 }
@@ -494,7 +510,7 @@ public final class ShellBridgeInstaller {
             for (File libFile : prefixLibs) {
                 if (libFile.isFile() && libFile.getName().contains(".so")
                         && !"libagy-go-dns.so".equals(libFile.getName())) {
-                    patchTermuxBinaryPrefixInPlace(libFile);
+                    syncTermuxBinaryPrefixInPlace(libFile, patchToStockAgy);
                 }
             }
         }
@@ -588,9 +604,6 @@ public final class ShellBridgeInstaller {
         sb.append("printf '%s\\n' \"$URL\" >> ").append(queuePath).append(" 2>/dev/null || true\n");
         sb.append("if [ -x /system/bin/am ]; then\n");
         sb.append("  /system/bin/am broadcast -a com.agy.ACTION_OPEN_URL -p ").append(pkg).append(" --es url \"$URL\" >/dev/null 2>&1 || true\n");
-        if (!"com.agy".equals(pkg)) {
-            sb.append("  /system/bin/am broadcast -a com.agy.ACTION_OPEN_URL -p com.agy --es url \"$URL\" >/dev/null 2>&1 || true\n");
-        }
         sb.append("  /system/bin/am start -a android.intent.action.VIEW -d \"$URL\" >/dev/null 2>&1 || true\n");
         sb.append("fi\n");
         sb.append("exit 0\n");
@@ -644,6 +657,7 @@ public final class ShellBridgeInstaller {
         sb.append("    export OPENSSL_CONF=\"$PREFIX/etc/tls/openssl.cnf\"\n");
         sb.append("    export SSL_CERT_FILE=\"$PREFIX/etc/tls/cert.pem\"\n");
         sb.append("    export CURL_CA_BUNDLE=\"$PREFIX/etc/tls/cert.pem\"\n");
+        sb.append(buildTermuxAndGitEnvSnippet(filesDir));
         sb.append("    exec \"$REAL_CHROME\" --no-sandbox --disable-gpu --disable-dev-shm-usage \"$@\"\n");
         sb.append("  fi\n");
         sb.append("  echo \"chrome: headless/CDP requested but Chromium is not installed in Android userspace. Run: pkg update && pkg install chromium\" >&2\n");
@@ -660,6 +674,7 @@ public final class ShellBridgeInstaller {
             File tmpDir = new File(prefix, "tmp");
             if (!tmpDir.isDirectory()) tmpDir.mkdirs();
             String p = ShellQuote.quote(prefix.getAbsolutePath());
+            File homeDir = prefix.getParentFile();
             String rbin = runtimeBinDir != null ? runtimeBinDir.getAbsolutePath() : "";
             String chromePath = runtimeBinDir != null
                     ? ShellQuote.quote(new File(runtimeBinDir, "chrome").getAbsolutePath()) : "\"chrome\"";
@@ -679,12 +694,12 @@ public final class ShellBridgeInstaller {
                     + "export OPENSSL_CONF=\"$PREFIX/etc/tls/openssl.cnf\"\n"
                     + "export SSL_CERT_FILE=\"$PREFIX/etc/tls/cert.pem\"\n"
                     + "export CURL_CA_BUNDLE=\"$PREFIX/etc/tls/cert.pem\"\n"
+                    + buildTermuxAndGitEnvSnippet(homeDir)
                     + "export JDK_JAVA_OPTIONS=\"-Duser.home=$HOME -Djava.io.tmpdir=$PREFIX/tmp\"\n"
                     + "PS1='\\[\\033[01;32m\\]agy\\[\\033[00m\\]:\\[\\033[01;34m\\]\\w\\[\\033[00m\\]\\$ '\n";
             writeScript(new File(etcDir, "agy.bashrc"), rc);
             writeScript(new File(etcDir, "profile"), rc);
             writeScript(new File(etcDir, "bash.bashrc"), rc);
-            File homeDir = prefix.getParentFile();
             if (homeDir != null && homeDir.isDirectory()) {
                 writeScript(new File(homeDir, ".bashrc"), rc);
                 writeScript(new File(homeDir, ".profile"), rc);
@@ -700,11 +715,13 @@ public final class ShellBridgeInstaller {
     }
 
     /**
-     * Replaces the 31-byte ASCII sequence "/data/data/com.termux/files/usr" with
-     * the exact same length 31-byte sequence "/data/data/com.agy////files/usr"
-     * inside ELF binaries (bash, libtermux-exec.so, etc.) using an atomic temp-file swap.
+     * Synchronizes the 31-byte prefix slot inside ELF binaries (bash, libtermux-exec.so, etc.):
+     * - For stock "com.agy" (patchToStockAgy == true): "/data/data/com.termux/files/usr" -> "/data/data/com.agy////files/usr".
+     * - For side-by-side packages like "com.agy.dev" (patchToStockAgy == false): losslessly reverses
+     *   any prior "/data/data/com.agy////files/usr" back to "/data/data/com.termux/files/usr" so
+     *   TERMUX__PREFIX / GIT_EXEC_PATH govern prefix resolution without cross-package path leaks.
      */
-    private static void patchTermuxBinaryPrefixInPlace(File file) {
+    private static void syncTermuxBinaryPrefixInPlace(File file, boolean patchToStockAgy) {
         if (file == null || !file.isFile()) return;
         long len = file.length();
         if (len < 64 || len > 16 * 1024 * 1024) return;
@@ -722,14 +739,17 @@ public final class ShellBridgeInstaller {
             if (data[0] != 0x7F || data[1] != 'E' || data[2] != 'L' || data[3] != 'F') {
                 return;
             }
-            byte[] needle = "/data/data/com.termux/files/usr".getBytes(Charset.forName("US-ASCII"));
-            byte[] replacement = "/data/data/com.agy////files/usr".getBytes(Charset.forName("US-ASCII"));
+            Charset ascii = Charset.forName("US-ASCII");
+            byte[] termuxPrefix = "/data/data/com.termux/files/usr".getBytes(ascii);
+            byte[] stockAgyPrefix = "/data/data/com.agy////files/usr".getBytes(ascii);
+            byte[] needle = patchToStockAgy ? termuxPrefix : stockAgyPrefix;
+            byte[] replacement = patchToStockAgy ? stockAgyPrefix : termuxPrefix;
             if (needle.length != replacement.length) return;
 
             boolean modified = false;
             int limit = data.length - needle.length;
             for (int i = 0; i <= limit; i++) {
-                if (data[i] == needle[0] && data[i + 11] == 'c' && data[i + 15] == 't') {
+                if (data[i] == needle[0] && data[i + 11] == needle[11] && data[i + 15] == needle[15]) {
                     boolean match = true;
                     for (int j = 0; j < needle.length; j++) {
                         if (data[i + j] != needle[j]) {
@@ -761,7 +781,7 @@ public final class ShellBridgeInstaller {
                 tmp.renameTo(file);
             }
         } catch (Throwable t) {
-            Log.w(TAG, "patchTermuxBinaryPrefixInPlace notice for " + file.getName() + ": " + t.getMessage());
+            Log.w(TAG, "syncTermuxBinaryPrefixInPlace notice for " + file.getName() + ": " + t.getMessage());
         }
     }
 
@@ -793,6 +813,7 @@ public final class ShellBridgeInstaller {
                         + "export OPENSSL_CONF=\"$PREFIX/etc/tls/openssl.cnf\"\n"
                         + "export SSL_CERT_FILE=\"$PREFIX/etc/tls/cert.pem\"\n"
                         + "export CURL_CA_BUNDLE=\"$PREFIX/etc/tls/cert.pem\"\n"
+                        + buildTermuxAndGitEnvSnippet(filesDir)
                         + "NPM_CLI=\"$PREFIX/lib/node_modules/npm/bin/" + cliJs + "\"\n"
                         + "if [ ! -f \"$NPM_CLI\" ] && [ -x \"$PREFIX/bin/node\" ] && [ -x \"$PREFIX/bin/curl\" ]; then\n"
                         + "  \"$PREFIX/bin/mkdir\" -p \"$PREFIX/lib/node_modules/npm\" \"$PREFIX/tmp\" 2>/dev/null || true\n"
@@ -867,6 +888,7 @@ public final class ShellBridgeInstaller {
         sb.append("export OPENSSL_CONF=\"$PREFIX/etc/tls/openssl.cnf\"\n");
         sb.append("export SSL_CERT_FILE=\"$PREFIX/etc/tls/cert.pem\"\n");
         sb.append("export CURL_CA_BUNDLE=\"$PREFIX/etc/tls/cert.pem\"\n");
+        sb.append(buildTermuxAndGitEnvSnippet(filesDir));
         if ("bash".equals(target)) {
             sb.append("if [ -x \"$PREFIX/bin/bash\" ]; then\n");
             sb.append("  _HAS_RC=0\n");

@@ -16,6 +16,8 @@ import com.agy.bridge.EngineBridge;
 import com.agy.core.CoreReadyProbe;
 import com.agy.core.CoreRuntimeState;
 import com.agy.core.CoreServiceLauncher;
+import com.agy.install.EnvPaths;
+import com.agy.runtime.RuntimeConfig;
 import com.agy.runtime.RuntimeManager;
 import com.agy.ui.MainActivity;
 import com.agy.update.AppUpdateManager;
@@ -572,7 +574,9 @@ public final class BackupManager {
                 String preservedLocalUuid = readLocalInstallationUuid(filesDir);
 
                 // 1. Cleanly stop CoreServerService so language_server closes SQLite WAL descriptors
-                int port = CoreRuntimeState.httpsPort > 0 ? CoreRuntimeState.httpsPort : 45157;
+                int port = CoreRuntimeState.httpsPort > 0
+                        ? CoreRuntimeState.httpsPort
+                        : RuntimeConfig.httpsPort(appContext);
                 CoreServiceLauncher.stop(appContext);
                 serviceStopped = true;
                 long stopDeadline = System.currentTimeMillis() + 5000L;
@@ -707,7 +711,7 @@ public final class BackupManager {
                 }
 
                 // 4. Sanitize restored config & preserve local device installation_uuid
-                sanitizeRestoredStateForDevice(filesDir, preservedLocalUuid);
+                sanitizeRestoredStateForDevice(filesDir, preservedLocalUuid, appContext.getPackageName());
 
                 // 5. Re-run Android plugin normalization & CLI wrapper registration for restored plugins
                 if (!restoredPluginNames.isEmpty()) {
@@ -1024,7 +1028,9 @@ public final class BackupManager {
         return null;
     }
 
-    private static void sanitizeRestoredStateForDevice(File filesDir, String preservedLocalUuid) {
+    private static void sanitizeRestoredStateForDevice(File filesDir,
+                                                       String preservedLocalUuid,
+                                                       String targetPkg) {
         try {
             File cfg = new File(filesDir, ".gemini/config/config.json");
             if (cfg.isFile() && cfg.length() > 0) {
@@ -1041,6 +1047,48 @@ public final class BackupManager {
             }
         } catch (Throwable ignored) {
         }
+
+        // Normalize cross-package sandbox paths (/data/user/0/com.<other>/files -> filesDir)
+        // when restoring an archive across com.agy <-> com.agy.dev.
+        try {
+            String homePath = filesDir.getAbsolutePath();
+            List<File> textTargets = new ArrayList<>();
+            textTargets.add(new File(filesDir, ".gemini/config/AGENTS.md"));
+            textTargets.add(new File(filesDir, ".gemini/config/mcp_config.json"));
+            File projDir = new File(filesDir, ".gemini/config/projects");
+            File[] projFiles = projDir.listFiles();
+            if (projFiles != null) {
+                for (File pf : projFiles) {
+                    if (pf.isFile() && pf.getName().endsWith(".json")) {
+                        textTargets.add(pf);
+                    }
+                }
+            }
+            for (File tf : textTargets) {
+                if (!tf.isFile() || tf.length() <= 0 || tf.length() >= 256 * 1024) {
+                    continue;
+                }
+                String txt = readSmallText(tf);
+                String updated = EnvPaths.TERMUX_ANY_FILES.matcher(txt)
+                        .replaceAll(java.util.regex.Matcher.quoteReplacement(homePath));
+                if ("AGENTS.md".equals(tf.getName())
+                        && targetPkg != null
+                        && !targetPkg.isEmpty()
+                        && updated.contains("Antigravity Android")) {
+                    updated = updated
+                            .replaceAll("`com\\.[A-Za-z0-9_.-]+`",
+                                    java.util.regex.Matcher.quoteReplacement("`" + targetPkg + "`"))
+                            .replaceAll("(?<=package )com\\.[A-Za-z0-9_.-]+(?=\\))",
+                                    java.util.regex.Matcher.quoteReplacement(targetPkg));
+                }
+                if (!updated.equals(txt)) {
+                    com.agy.util.AtomicFileWriter.writeText(tf, updated);
+                    Log.i(TAG, "normalized cross-package paths in restored " + tf.getName());
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
         if (preservedLocalUuid == null || preservedLocalUuid.isEmpty()) {
             return;
         }

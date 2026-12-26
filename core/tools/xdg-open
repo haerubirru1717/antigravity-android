@@ -19,8 +19,19 @@ echo "ANTIGRAVITY_OPEN_URL: $URL"
 printf '%s\n' "$URL" >> "$FILES_DIR/.open_url_queue" 2>/dev/null || true
 
 if [ -x /system/bin/am ]; then
-  /system/bin/am broadcast -a com.agy.ACTION_OPEN_URL -p com.agy --es url "$URL" >/dev/null 2>&1 || true
-  /system/bin/am broadcast -a com.agy.ACTION_OPEN_URL -p com.agy.dev --es url "$URL" >/dev/null 2>&1 || true
+  _AGY_PKG="com.agy"
+  case "$FILES_DIR" in
+    */com.*/files|*/com.*/files/*)
+      _tail="${FILES_DIR%/files*}"
+      _cand_pkg="${_tail##*/}"
+      case "$_cand_pkg" in
+        com.*) _AGY_PKG="$_cand_pkg" ;;
+      esac
+      unset _tail _cand_pkg
+      ;;
+  esac
+  /system/bin/am broadcast -a com.agy.ACTION_OPEN_URL -p "$_AGY_PKG" --es url "$URL" >/dev/null 2>&1 || true
+  unset _AGY_PKG
   /system/bin/am start -a android.intent.action.VIEW -d "$URL" >/dev/null 2>&1 || true
 fi
 

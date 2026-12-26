@@ -16,6 +16,11 @@ pub fn setup_bionic_env(prefix: &Path) {
 
     env::set_var("PREFIX", prefix);
     env::set_var("HOME", &files_dir);
+    env::set_var("TERMUX__PREFIX", prefix);
+    env::set_var("TERMUX__ROOTFS", &files_dir);
+    if let Some(app_root) = files_dir.parent() {
+        env::set_var("TERMUX_APP__DATA_DIR", app_root);
+    }
     env::set_var("ANTIGRAVITY_APP_DATA_DIR", &app_data);
     env::set_var("TMPDIR", &tmp_dir);
     env::set_var(
@@ -59,6 +64,9 @@ pub fn setup_bionic_env(prefix: &Path) {
     env::set_var("SSL_CERT_FILE", &cert_file);
     env::set_var("CURL_CA_BUNDLE", &cert_file);
     env::set_var("GIT_SSL_CAINFO", &cert_file);
+    env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+    env::set_var("GIT_EXEC_PATH", prefix.join("libexec/git-core"));
+    env::set_var("GIT_TEMPLATE_DIR", prefix.join("share/git-core/templates"));
 }
 
 pub fn exec_named(tool_name: &str, args: &[String]) -> i32 {

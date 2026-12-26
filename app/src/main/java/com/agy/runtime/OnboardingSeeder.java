@@ -15,6 +15,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
 import java.util.UUID;
+import java.util.regex.Matcher;
 
 /**
  * Materializes a fully-onboarded state before the core starts, so the Welcome
@@ -276,10 +277,17 @@ public final class OnboardingSeeder {
                     if (!existing.contains("mcp_browser_page_snapshot") || outdatedBundledGuide) {
                         try (InputStream seedIn = appContext.getAssets().open(
                                 RuntimePaths.SEED_ASSET + "/" + assetName)) {
-                            String fresh = IoUtil.readAll(seedIn, "UTF-8");
+                            String fresh = localizeSeedContent(
+                                    appContext, assetName, IoUtil.readAll(seedIn, "UTF-8"));
                             AtomicFileWriter.writeText(target, fresh);
                             Log.i(TAG, "upgraded AGENTS.md to " + versionTag + ": " + target);
                         }
+                        return;
+                    }
+                    String localized = localizeSeedContent(appContext, assetName, existing);
+                    if (!localized.equals(existing)) {
+                        AtomicFileWriter.writeText(target, localized);
+                        Log.i(TAG, "repaired package paths in existing AGENTS.md: " + target);
                         return;
                     }
                 } catch (Exception ignored) {
@@ -290,10 +298,26 @@ public final class OnboardingSeeder {
         }
         try (InputStream in = appContext.getAssets().open(
                 RuntimePaths.SEED_ASSET + "/" + assetName)) {
-            String content = IoUtil.readAll(in, "UTF-8");
+            String content = localizeSeedContent(appContext, assetName, IoUtil.readAll(in, "UTF-8"));
             AtomicFileWriter.writeText(target, content);
         }
         Log.i(TAG, "seeded onboarding state (was missing): " + target);
+    }
+
+    private static String localizeSeedContent(Context appContext, String assetName, String content) {
+        if (!"AGENTS.md".equals(assetName) || appContext == null || content == null) {
+            return content;
+        }
+        String pkg = appContext.getPackageName();
+        String homePath = appContext.getFilesDir().getAbsolutePath();
+        if ("com.agy".equals(pkg) && "/data/user/0/com.agy/files".equals(homePath)) {
+            return content;
+        }
+        return content
+                .replace("/data/user/0/com.agy/files", homePath)
+                .replace("/data/data/com.agy/files", "/data/data/" + pkg + "/files")
+                .replace("`com.agy`", "`" + pkg + "`")
+                .replaceAll("(?<=package )com\\.agy(?![.\\w-])", Matcher.quoteReplacement(pkg));
     }
 
     /**
