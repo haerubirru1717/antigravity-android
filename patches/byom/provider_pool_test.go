@@ -24,7 +24,7 @@ func makeMistralPoolConfig(strategy string, sticky int, globalFallback bool) con
 			API:      "openai-compatible",
 			BaseURL:  "https://api.mistral.ai/v1",
 			AuthType: "bearer",
-			APIKey:   config.SecretString("sk-test-1"),
+			APIKey:   config.NewSecret("sk-test-1"),
 			Models: []config.ModelConfig{
 				{ID: "zai-glm-5-4", Alias: "zai-glm-5-4", Name: "zai-glm-5-4", Enabled: true, Inputs: []string{"text"}, ContextWindow: 1048576, MaxTokens: 16384, DefaultMaxOut: 8192},
 				{ID: "mistral-large-4", Alias: "mistral-large-4", Name: "mistral-large-4", Enabled: true, Inputs: []string{"text"}, ContextWindow: 1048576, MaxTokens: 16384, DefaultMaxOut: 8192},
@@ -37,7 +37,7 @@ func makeMistralPoolConfig(strategy string, sticky int, globalFallback bool) con
 			API:      "openai-compatible",
 			BaseURL:  "https://api.mistral.ai/v1",
 			AuthType: "bearer",
-			APIKey:   config.SecretString("sk-test-2"),
+			APIKey:   config.NewSecret("sk-test-2"),
 			Models: []config.ModelConfig{
 				// hidden:true keeps the secondary account out of the Antigravity picker
 				// while still participating in pool rotation and same-model failover.
@@ -51,7 +51,7 @@ func makeMistralPoolConfig(strategy string, sticky int, globalFallback bool) con
 			API:      "openai-compatible",
 			BaseURL:  "https://api.fireworks.ai/inference/v1",
 			AuthType: "bearer",
-			APIKey:   config.SecretString("fw-test"),
+			APIKey:   config.NewSecret("fw-test"),
 			Models: []config.ModelConfig{
 				{ID: "accounts/fireworks/models/glm-5p4", Alias: "fw-glm", Name: "GLM 5.4", Enabled: true, Inputs: []string{"text"}, ContextWindow: 1048576, MaxTokens: 16384, DefaultMaxOut: 8192},
 			},
