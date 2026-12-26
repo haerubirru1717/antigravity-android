@@ -5,6 +5,7 @@ const dfBulk = {
   sourceModels: null,
   fetchedModels: [],
   filter: '',
+  lockedMeta: null,   // { presetKey, name, baseUrl, api, auth, isCustomCreate }
 };
 
 function dfNormalizeBaseUrl(url) {
@@ -31,12 +32,14 @@ function dfBulkPresetMap() {
   return map;
 }
 
-function dfParseBulkLines(rawText, defaultPrefix, startIndex) {
+function dfParseBulkLines(rawText, defaultPrefix, startIndex, autoPrefix) {
   const lines = String(rawText || '').split(/\r?\n/);
   const entries = [];
   const seenKeys = new Set();
   let dupes = 0;
   let autoIdx = Math.max(1, Number(startIndex) || 1);
+  const pref = String(defaultPrefix || '').trim();
+  const prefLow = pref.toLowerCase();
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -57,7 +60,9 @@ function dfParseBulkLines(rawText, defaultPrefix, startIndex) {
     }
     seenKeys.add(key);
     if (!name) {
-      name = (defaultPrefix || 'Provider') + ' #' + autoIdx;
+      name = (pref || 'Provider') + ' #' + autoIdx;
+    } else if (autoPrefix && pref && !name.toLowerCase().startsWith(prefLow)) {
+      name = pref + ' | ' + name;
     }
     autoIdx++;
     entries.push({ name, apiKey: key });
@@ -72,17 +77,32 @@ function dfFindExistingSameEndpoint(baseUrl) {
 }
 
 function dfBulkSelectedMeta() {
+  if (dfBulk.lockedMeta && !dfBulk.lockedMeta.isCustomCreate) {
+    const lm = dfBulk.lockedMeta;
+    return {
+      kind: lm.presetKey || 'custom',
+      preset: null,
+      baseUrl: lm.baseUrl || '',
+      api: lm.api || 'openai-compatible',
+      auth: lm.auth || (lm.api === 'anthropic-messages' ? 'apiKey' : 'bearer'),
+      baseId: lm.presetKey && lm.presetKey !== 'custom' ? lm.presetKey : (String(lm.name || 'custom').toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'custom'),
+      baseName: lm.name || providerHost(lm.baseUrl) || 'Provider',
+    };
+  }
   const presets = dfBulkPresetMap();
   const sel = $('#df-bulk-preset');
   const kind = sel ? sel.value : 'mistral';
   const preset = presets[kind] || null;
   const urlInput = $('#df-bulk-url');
   const apiSel = $('#df-bulk-api');
+  const customName = ($('#df-bulk-custom-name')?.value || '').trim();
   const baseUrl = (urlInput && urlInput.value.trim()) || (preset && preset.baseUrl) || '';
   const apiType = (apiSel && apiSel.value) || (preset && preset.api) || 'openai-compatible';
   const auth = (preset && preset.auth) || (apiType === 'anthropic-messages' ? 'apiKey' : 'bearer');
-  const baseId = (preset && preset.id) || (kind === 'custom' ? 'custom' : kind) || 'provider';
-  const baseName = (preset && preset.name) || providerHost(baseUrl) || 'Provider';
+  const baseId = customName
+    ? customName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'custom'
+    : ((preset && preset.id) || (kind === 'custom' ? 'custom' : kind) || 'provider');
+  const baseName = customName || (preset && preset.name) || providerHost(baseUrl) || 'Provider';
   return { kind, preset, baseUrl, api: apiType, auth, baseId, baseName };
 }
 
@@ -170,12 +190,17 @@ function dfBulkCollectEntries() {
   const meta = dfBulkSelectedMeta();
   const existingSame = dfFindExistingSameEndpoint(meta.baseUrl);
   const startIdx = existingSame.length + 1;
+  const shouldPrefix = Boolean(meta.baseName && meta.baseName !== 'Provider');
   if (dfBulk.mode === 'single') {
     const key = ($('#df-bulk-single-key')?.value || '').trim();
-    const name = ($('#df-bulk-single-name')?.value || '').trim() || (meta.baseName + ' #' + startIdx);
+    const rawName = ($('#df-bulk-single-name')?.value || '').trim();
+    let name = rawName || (meta.baseName + ' #' + startIdx);
+    if (rawName && shouldPrefix && !rawName.toLowerCase().startsWith(meta.baseName.toLowerCase())) {
+      name = meta.baseName + ' | ' + rawName;
+    }
     return { entries: key ? [{ name, apiKey: key }] : [], dupes: 0 };
   }
-  return dfParseBulkLines($('#df-bulk-text')?.value || '', meta.baseName, startIdx);
+  return dfParseBulkLines($('#df-bulk-text')?.value || '', meta.baseName, startIdx, shouldPrefix);
 }
 
 function dfBulkUpdateCounter() {
@@ -211,6 +236,13 @@ function dfOpenBulkModal(sourceProviderId, initialMode) {
   dfBulk.sourceModels = null;
   dfBulk.fetchedModels = [];
   dfBulk.filter = '';
+  dfBulk.lockedMeta = null;
+  const epGrid = $('#df-bulk-endpoint-grid');
+  if (epGrid) epGrid.classList?.toggle?.('hidden', false);
+  const cnField = $('#df-bulk-custom-name-field');
+  if (cnField) cnField.classList?.toggle?.('hidden', true);
+  const cnEl = $('#df-bulk-custom-name');
+  if (cnEl) cnEl.value = '';
   const pickerEl = $('#df-bulk-picker');
   if (pickerEl) pickerEl.classList?.toggle?.('hidden', true);
   const filterEl = $('#df-bulk-model-filter');
@@ -263,6 +295,63 @@ function dfOpenBulkModal(sourceProviderId, initialMode) {
   if (modal) modal.hidden = false;
   setTimeout(() => {
     const focusEl = dfBulk.mode === 'single' ? $('#df-bulk-single-key') : $('#df-bulk-text');
+    focusEl?.focus?.();
+  }, 40);
+}
+
+function dfOpenBulkModalForHub(opts) {
+  if (!state.config) {
+    toast(t('provider.offline_add'), 'err');
+    return;
+  }
+  const o = opts || {};
+  dfBulk.sourceProviderId = '';
+  dfBulk.sourceModels = (o.sourceModels || []).slice();
+  dfBulk.fetchedModels = [];
+  dfBulk.filter = '';
+  dfBulk.lockedMeta = o.lockEndpoint ? {
+    presetKey: o.presetKey || 'custom',
+    name: o.name || '',
+    baseUrl: o.baseUrl || '',
+    api: o.api || 'openai-compatible',
+    auth: o.auth || (o.api === 'anthropic-messages' ? 'apiKey' : 'bearer'),
+    isCustomCreate: false,
+  } : (o.isCustomCreate ? { presetKey: 'custom', isCustomCreate: true } : null);
+
+  dfBulkPopulatePresets(o.presetKey || 'custom');
+  const epGrid = $('#df-bulk-endpoint-grid');
+  if (epGrid) epGrid.classList?.toggle?.('hidden', Boolean(o.lockEndpoint));
+  const cnField = $('#df-bulk-custom-name-field');
+  if (cnField) cnField.classList?.toggle?.('hidden', !o.isCustomCreate);
+  const cnEl = $('#df-bulk-custom-name'); if (cnEl) cnEl.value = o.isCustomCreate ? '' : (o.name || '');
+  const urlEl = $('#df-bulk-url'); if (urlEl) urlEl.value = o.baseUrl || '';
+  const apiEl = $('#df-bulk-api'); if (apiEl) apiEl.value = o.api || 'openai-compatible';
+  const modelsEl = $('#df-bulk-models');
+  if (modelsEl) modelsEl.value = (o.sourceModels || []).map((m) => m.id).join(', ');
+  const titleEl = $('#df-bulk-title');
+  if (titleEl) {
+    if (o.isCustomCreate) {
+      titleEl.textContent = o.api === 'anthropic-messages' ? t('hub.add_anthropic') : t('hub.add_openai');
+    } else if (o.name) {
+      titleEl.textContent = t('bulk.title_named', { name: o.name });
+    } else {
+      titleEl.textContent = t('bulk.title');
+    }
+  }
+  const pickerEl = $('#df-bulk-picker'); if (pickerEl) pickerEl.classList?.toggle?.('hidden', true);
+  const filterEl = $('#df-bulk-model-filter'); if (filterEl) filterEl.value = '';
+  const textEl = $('#df-bulk-text'); if (textEl) textEl.value = '';
+  const skEl = $('#df-bulk-single-key'); if (skEl) skEl.value = '';
+  const snEl = $('#df-bulk-single-name'); if (snEl) snEl.value = '';
+  const hideEl = $('#df-bulk-hide-secondary'); if (hideEl) hideEl.checked = true;
+
+  dfBulkSetMode('bulk');
+  const scrim = $('#df-bulk-scrim');
+  const modal = $('#df-bulk-modal');
+  if (scrim) scrim.hidden = false;
+  if (modal) modal.hidden = false;
+  setTimeout(() => {
+    const focusEl = o.isCustomCreate ? $('#df-bulk-custom-name') : $('#df-bulk-text');
     focusEl?.focus?.();
   }, 40);
 }
@@ -362,6 +451,7 @@ function dfSubmitBulkKeys() {
   markDirty(true);
   renderProviders();
   rerenderRoutingFormPreservingDrafts();
+  if (typeof renderDfConnectHub === 'function') renderDfConnectHub();
   toast(t('bulk.added_toast', { count: entries.length }), 'ok');
 }
 

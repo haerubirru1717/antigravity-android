@@ -768,7 +768,11 @@ def patch_studio_ui(root: str, patch_dir: str) -> None:
       <button type="button" class="df-bulk-mode-btn" data-df-bmode="single" aria-pressed="false" data-i18n="bulk.mode_single">Satu Key</button>
       <button type="button" class="df-bulk-mode-btn active" data-df-bmode="bulk" aria-pressed="true" data-i18n="bulk.mode_bulk">Tambah Massal</button>
     </div>
-    <div class="grid-2">
+    <div class="grid-2" id="df-bulk-endpoint-grid">
+      <div class="field span-2 hidden" id="df-bulk-custom-name-field">
+        <label for="df-bulk-custom-name" data-i18n="hub.custom_name_label">Nama provider</label>
+        <input type="text" id="df-bulk-custom-name" placeholder="cth. River AI" data-i18n-placeholder="hub.custom_name_ph" autocomplete="off" />
+      </div>
       <div class="field">
         <label for="df-bulk-preset" data-i18n="bulk.preset_label">Provider / Preset</label>
         <select id="df-bulk-preset"></select>
@@ -883,6 +887,86 @@ def patch_studio_ui(root: str, patch_dir: str) -> None:
             json.dump(dict(sorted(data.items())), f, indent=2, ensure_ascii=False)
             f.write("\n")
         print(f"OK: bulk keys locale {code}.json (+{len(additions)} keys)")
+
+    # 10. 9Router x Driveflare Connect Hub + Official Brand SVG Logos
+    connect_hub_html = """      <div id="df-connect-hub">
+        <div id="df-hub-list-view">
+          <div class="df-hub-toolbar">
+            <select class="df-hub-filter" id="df-hub-filter" aria-label="Filter kategori provider" data-i18n-aria-label="hub.filter_aria">
+              <option value="all" data-i18n="hub.filter_all">Semua</option>
+              <option value="connected" data-i18n="hub.filter_connected">Terhubung</option>
+              <option value="custom" data-i18n="hub.filter_custom">Custom</option>
+              <option value="apikey" data-i18n="hub.filter_apikey">API Key</option>
+              <option value="oauth" data-i18n="hub.filter_oauth">OAuth</option>
+            </select>
+            <div class="df-hub-search">
+              <svg viewBox="0 0 24 24" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+              </svg>
+              <input type="text" id="df-hub-search" placeholder="Cari provider…" data-i18n-placeholder="hub.search_ph" autocomplete="off" />
+              <button type="button" class="df-hub-clear hidden" id="df-hub-search-clear" aria-label="Clear">×</button>
+            </div>
+          </div>
+          <div id="df-hub-sections" style="margin-top:14px;"></div>
+        </div>
+        <div id="df-hub-detail-view" class="hidden" style="display:flex;flex-direction:column;gap:12px;"></div>
+      </div>
+
+"""
+    replace_once(
+        tmpl,
+        '    <section class="panel" id="panel-connect" role="tabpanel" aria-labelledby="tabbtn-connect">\n',
+        '    <section class="panel" id="panel-connect" role="tabpanel" aria-labelledby="tabbtn-connect">\n' + connect_hub_html,
+        "ui.tmpl.html add 9Router Connect Hub container",
+    )
+    with open(os.path.join(patch_dir, "driveflare_connect_hub.css"), "r", encoding="utf-8") as f:
+        hub_css = f.read()
+    replace_once(
+        tmpl,
+        "\n</style>\n</head>",
+        "\n" + hub_css + "\n</style>\n</head>",
+        "ui.tmpl.html inject driveflare_connect_hub.css",
+    )
+    with open(os.path.join(patch_dir, "driveflare_connect_hub.js"), "r", encoding="utf-8") as f:
+        hub_js = f.read()
+    replace_once(
+        tmpl,
+        "/* ---------- Init ---------- */",
+        hub_js + "\n/* ---------- Init ---------- */",
+        "ui.tmpl.html inject driveflare_connect_hub.js",
+    )
+    replace_once(
+        tmpl,
+        "  initDfBulkKeys();\n",
+        "  initDfBulkKeys();\n  initDfConnectHub();\n",
+        "ui.tmpl.html wire initDfConnectHub()",
+    )
+    replace_once(
+        tmpl,
+        "  if (!(isBackgroundPoll && isConfirmOpen())) renderChatGPTAccounts();",
+        "  if (!(isBackgroundPoll && isConfirmOpen())) renderChatGPTAccounts();\n  if (typeof renderDfConnectHub === 'function') renderDfConnectHub(isBackgroundPoll);",
+        "ui.tmpl.html renderAll calls renderDfConnectHub",
+    )
+    replace_once(
+        tmpl,
+        "  renderModelCatalog();\n  renderProviders();",
+        "  renderModelCatalog();\n  renderProviders();\n  if (typeof renderDfConnectHub === 'function') renderDfConnectHub(false);",
+        "ui.tmpl.html setLang refreshes renderDfConnectHub",
+    )
+    with open(os.path.join(patch_dir, "driveflare_connect_locales.json"), "r", encoding="utf-8") as f:
+        hub_locales = json.load(f)
+    for code, additions in hub_locales.items():
+        lp = os.path.join(root, "plugin/sidecars/byom_studio/src", code + ".json")
+        with open(lp, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        for k, v in additions.items():
+            if k in data:
+                raise RuntimeError(f"Duplicate locale key {k} in {code}.json")
+            data[k] = v
+        with open(lp, "w", encoding="utf-8") as f:
+            json.dump(dict(sorted(data.items())), f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        print(f"OK: connect hub locale {code}.json (+{len(additions)} keys)")
 
 
 def main() -> None:

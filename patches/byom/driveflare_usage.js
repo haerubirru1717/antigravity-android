@@ -100,7 +100,12 @@ function dfBuildTopoGroups(sum) {
     const color = DF_SERIES[gi % DF_SERIES.length];
     const first = bucket.providers[0];
     const gid = 'g_' + dfTopoDomKey(first.id);
-    const rawName = String(first.name || first.id).split('|')[0].trim() || providerHost(first.baseUrl) || first.id;
+    let rawName = String(first.name || first.id).split('|')[0].trim();
+    if (!rawName || rawName.includes('@')) {
+      const host = providerHost(first.baseUrl);
+      const matchPreset = Object.values(state.presets || {}).find((pv) => pv && pv.baseUrl && String(pv.baseUrl).replace(/\/+$/, '').toLowerCase() === String(first.baseUrl || '').replace(/\/+$/, '').toLowerCase());
+      rawName = (matchPreset && matchPreset.name) || host || first.id;
+    }
     const accounts = [];
 
     if (bucket.isOAuth && chatgptAccts.length >= 2) {
@@ -123,11 +128,17 @@ function dfBuildTopoGroups(sum) {
         const st = statsByProv.get(p.id);
         const isHidden = (p.models || []).length > 0 && (p.models || []).every((m) => m.hidden);
         const host = providerHost(p.baseUrl);
+        let acctName = String(p.name || p.id).trim();
+        const pipe = acctName.indexOf('|');
+        if (pipe > 0) {
+          const right = acctName.slice(pipe + 1).trim();
+          if (right) acctName = right;
+        }
         accounts.push({
           id: p.id,
           providerId: p.id,
           accountId: '',
-          name: p.name || p.id,
+          name: acctName,
           sub: (isHidden ? t('model.badge_hidden') : (host || p.id)),
           req: Number(st?.requests || 0),
           err: Number(st?.errors || 0),
