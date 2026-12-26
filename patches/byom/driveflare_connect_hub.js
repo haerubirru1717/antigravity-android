@@ -71,13 +71,15 @@ const dfHub = {
   query: '',
   activeGroupId: '',   // '' = hub list, else group key
   editingPid: '',      // provider id currently expanded for inline edit
-  rawVisible: false,
   pickerOpen: false,
   pickerModels: [],
   pickerFilter: '',
   testResults: {},     // providerId -> { ok, ms, status, error }
+  toolTestResults: {}, // groupId::modelId -> { ok, ms, error }
   testingPids: new Set(),
+  testingToolKey: '',
   testingCat: '',
+  sheet: null,         // null | { type: 'groupTech' } | { type: 'model', mid }
 };
 
 function dfHubLogoFor(key, apiType, name) {
@@ -252,7 +254,6 @@ function dfHubSyncLegacyCards() {
   }
   panel.classList?.toggle?.('df-show-oauth-chatgpt', dfHub.activeGroupId === 'oauth::chatgpt');
   panel.classList?.toggle?.('df-show-oauth-kiro', dfHub.activeGroupId === 'oauth::kiro');
-  panel.classList?.toggle?.('df-show-raw-providers', dfHub.rawVisible);
 }
 
 function dfHubCardHtml(g) {
@@ -480,7 +481,8 @@ function renderDfConnectHub(isBackgroundPoll) {
   const groups = dfHubBuildGroups();
   if (dfHub.activeGroupId && !groups.some((g) => g.id === dfHub.activeGroupId)) {
     dfHub.activeGroupId = '';
-    dfHub.rawVisible = false;
+    dfHub.sheet = null;
+    dfHubCloseSheet();
   }
   dfHubSyncLegacyCards();
 
@@ -635,6 +637,7 @@ function renderDfConnectHub(isBackgroundPoll) {
             '<span class="df-stat tag">' + esc(t('hub.group_models_title', { count: groupModels.length })) + '</span>' +
           '</div>' +
         '</div>' +
+        (g.providers.length ? '<button type="button" class="btn btn-sm" id="df-hub-open-tech" style="flex-shrink:0;">⚙ ' + esc(t('hub.tech_btn')) + '</button>' : '') +
       '</div>' +
     '</div>' +
     '<div class="df-det-card">' +
@@ -649,12 +652,17 @@ function renderDfConnectHub(isBackgroundPoll) {
         (groupModels.length
           ? groupModels.map((m) => {
               const ctx = dfBulkFmtCtx(m.contextWindow);
-              return '<button type="button" class="df-bulk-mchip selected" data-hub-gmodel="' + esc(m.id) + '">' +
-                '<span>✓ ' + esc(m.id) + '</span>' + (ctx ? '<span class="mctx">' + esc(ctx) + '</span>' : '') +
-              '</button>';
+              const tRes = dfHub.toolTestResults[g.id + '::' + m.id];
+              return '<div class="df-gmodel-chip" role="button" tabindex="0" data-hub-open-model="' + esc(m.id) + '">' +
+                '<span>' + esc(m.id) + '</span>' +
+                (ctx ? '<span class="mctx">' + esc(ctx) + '</span>' : '') +
+                (tRes && tRes.ok ? '<span style="color:var(--by-success);">✓</span>' : '') +
+                '<button type="button" class="mrm" data-hub-rm-model="' + esc(m.id) + '" aria-label="' + esc(t('model.remove_aria', { id: m.id })) + '">×</button>' +
+              '</div>';
             }).join('')
           : '<div class="mut">' + esc(t('hub.group_models_empty')) + '</div>') +
       '</div>' +
+      (groupModels.length ? '<div class="mut" style="font-size:11.5px;">' + esc(t('hub.model_chip_hint')) + '</div>' : '') +
       (dfHub.pickerOpen && dfHub.pickerModels.length ? (
         '<div class="df-bulk-picker">' +
           '<div class="df-bulk-picker-bar">' +
@@ -672,8 +680,335 @@ function renderDfConnectHub(isBackgroundPoll) {
         (g.providers.length >= 2 ? '<span class="df-stat tag">' + esc(t('hub.pool_ready')) + '</span>' : '') +
       '</div>' +
       '<div>' + acctsHtml + '</div>' +
-      (g.providers.length ? '<button type="button" class="ghost-btn sm" id="df-hub-raw-toggle" style="align-self:flex-start;">' + esc(dfHub.rawVisible ? t('hub.raw_toggle_hide') : t('hub.raw_toggle_show')) + '</button>' : '') +
     '</div>';
+}
+
+function dfHubCloseSheet() {
+  dfHub.sheet = null;
+  const scrim = $('#df-hub-sheet-scrim');
+  const box = $('#df-hub-sheet');
+  if (scrim) scrim.hidden = true;
+  if (box) box.hidden = true;
+}
+
+function dfHubHdrRowHtml(k, v) {
+  return '<div class="df-hdr-row">' +
+    '<input type="text" data-hdr-k placeholder="' + esc(t('provider.header_name')) + '" value="' + esc(k || '') + '" autocomplete="off" />' +
+    '<input type="text" data-hdr-v placeholder="' + esc(t('provider.header_value')) + '" value="' + esc(v || '') + '" autocomplete="off" />' +
+    '<button type="button" class="ghost-btn sm danger" data-hdr-rm aria-label="' + esc(t('common.remove')) + '">×</button>' +
+  '</div>';
+}
+
+function renderDfHubSheet() {
+  const scrim = $('#df-hub-sheet-scrim');
+  const box = $('#df-hub-sheet');
+  if (!scrim || !box) return;
+  if (!dfHub.sheet) {
+    scrim.hidden = true;
+    box.hidden = true;
+    return;
+  }
+  const g = dfHubBuildGroups().find((x) => x.id === dfHub.activeGroupId);
+  if (!g || !g.providers.length) {
+    dfHubCloseSheet();
+    return;
+  }
+
+  scrim.hidden = false;
+  box.hidden = false;
+  const donor = g.providers.find((p) => p.enabled) || g.providers[0];
+  const cnt = g.providers.length;
+
+  if (dfHub.sheet.type === 'groupTech') {
+    const hdrs = Object.entries(donor.customHeaders || {});
+    box.innerHTML =
+      '<div class="df-hub-sheet-handle"></div>' +
+      '<div class="df-hub-sheet-head">' +
+        '<div>' +
+          '<div style="font-weight:700;font-size:15.5px;">⚙ ' + esc(t('hub.tech_title', { name: g.name })) + '</div>' +
+          '<div class="mut" style="font-size:12px;">' + esc(t('hub.tech_sub', { count: cnt })) + '</div>' +
+        '</div>' +
+        '<button type="button" class="ghost-btn sm" id="df-hub-sheet-close" aria-label="' + esc(t('common.close')) + '">×</button>' +
+      '</div>' +
+      '<div class="df-hub-sheet-body">' +
+        '<div class="field" style="margin:0;"><label>' + esc(t('provider.base_url')) + '</label>' +
+          '<input type="text" id="df-tech-url" value="' + esc(donor.baseUrl || '') + '" autocomplete="off" /></div>' +
+        '<div class="grid-2">' +
+          '<div class="field" style="margin:0;"><label>' + esc(t('provider.api_dialect')) + '</label>' +
+            '<select id="df-tech-api">' +
+              '<option value="openai-compatible"' + (donor.api === 'openai-compatible' ? ' selected' : '') + '>openai-compatible (/v1/chat/completions)</option>' +
+              '<option value="openai-responses"' + (donor.api === 'openai-responses' ? ' selected' : '') + '>openai-responses (/v1/responses)</option>' +
+              '<option value="anthropic-messages"' + (donor.api === 'anthropic-messages' ? ' selected' : '') + '>anthropic-messages (/v1/messages)</option>' +
+            '</select></div>' +
+          '<div class="field" style="margin:0;"><label>' + esc(t('provider.auth_mode')) + '</label>' +
+            '<select id="df-tech-auth">' +
+              '<option value="bearer"' + (donor.auth === 'bearer' ? ' selected' : '') + '>' + esc(t('provider.auth_bearer')) + '</option>' +
+              '<option value="apiKey"' + (donor.auth === 'apiKey' ? ' selected' : '') + '>' + esc(t('provider.auth_apikey')) + '</option>' +
+              '<option value="none"' + (donor.auth === 'none' ? ' selected' : '') + '>' + esc(t('provider.auth_none')) + '</option>' +
+            '</select></div>' +
+        '</div>' +
+        '<div class="field" style="margin:0;"><label>' + esc(t('provider.account_id_label', { token: '{accountId}' })) + '</label>' +
+          '<input type="text" id="df-tech-acctid" value="' + esc(donor.accountId || '') + '" placeholder="' + esc(t('provider.account_id_placeholder')) + '" autocomplete="off" /></div>' +
+        '<div class="field" style="margin:0;">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">' +
+            '<label style="margin:0;">' + esc(t('provider.custom_headers')) + '</label>' +
+            '<button type="button" class="ghost-btn sm" id="df-tech-add-hdr">+ ' + esc(t('provider.add_header')) + '</button>' +
+          '</div>' +
+          '<div id="df-tech-headers" style="display:flex;flex-direction:column;gap:6px;">' +
+            (hdrs.length ? hdrs.map(([k, v]) => dfHubHdrRowHtml(k, v)).join('') : '') +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="df-hub-sheet-foot">' +
+        '<button type="button" class="btn btn-primary" id="df-tech-apply">' + esc(t('hub.apply_group_btn', { count: cnt })) + '</button>' +
+        '<button type="button" class="btn" id="df-hub-sheet-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '</div>';
+    return;
+  }
+
+  if (dfHub.sheet.type === 'model') {
+    const mid = dfHub.sheet.mid;
+    const m = dfHubUniqueGroupModels(g).find((x) => x.id === mid);
+    if (!m) {
+      dfHubCloseSheet();
+      return;
+    }
+    const mode = m.thinking?.mode || (m.reasoning ? 'anthropic-adaptive' : 'off');
+    const tKey = g.id + '::' + mid;
+    const tRes = dfHub.toolTestResults[tKey];
+    const testingTool = dfHub.testingToolKey === tKey;
+    const inputs = m.inputs || ['text'];
+    const roles = m.roles || [];
+
+    box.innerHTML =
+      '<div class="df-hub-sheet-handle"></div>' +
+      '<div class="df-hub-sheet-head">' +
+        '<div style="min-width:0;flex:1;">' +
+          '<div class="mono" style="font-weight:700;font-size:14.5px;overflow-wrap:anywhere;">' + esc(m.id) + '</div>' +
+          '<div class="mut" style="font-size:12px;">' + esc(t('hub.model_sheet_sub', { count: cnt })) + '</div>' +
+        '</div>' +
+        '<button type="button" class="ghost-btn sm" id="df-hub-sheet-close" aria-label="' + esc(t('common.close')) + '">×</button>' +
+      '</div>' +
+      '<div class="df-hub-sheet-body">' +
+        '<div class="df-sheet-bar">' +
+          '<button type="button" class="btn btn-sm" id="df-mparam-test-tools"' + (testingTool ? ' disabled' : '') + '>' + esc(testingTool ? t('hub.testing_one') : t('common.test_tools')) + '</button>' +
+          '<span id="df-mparam-tool-stat">' +
+            (tRes
+              ? (tRes.ok
+                  ? '<span class="df-stat ok"><span class="df-sdot"></span>OK ' + (tRes.ms ? tRes.ms + 'ms' : '') + '</span>'
+                  : '<span class="df-stat err"><span class="df-sdot"></span>' + esc(dfShortLabel(tRes.error || 'Error', 28)) + '</span>')
+              : '') +
+          '</span>' +
+          '<button type="button" class="ghost-btn sm danger" id="df-mparam-delete" style="margin-left:auto;">' + esc(t('common.delete')) + '</button>' +
+        '</div>' +
+        '<div class="df-cap-wrap">' +
+          '<label class="df-cap-pill"><input type="checkbox" id="df-mp-in-text"' + (inputs.includes('text') ? ' checked' : '') + ' />' + esc(t('model.cap_text')) + '</label>' +
+          '<label class="df-cap-pill"><input type="checkbox" id="df-mp-in-img"' + (inputs.includes('image') ? ' checked' : '') + ' />' + esc(t('model.cap_image')) + '</label>' +
+          '<label class="df-cap-pill"><input type="checkbox" id="df-mp-in-vid"' + (inputs.includes('video') ? ' checked' : '') + ' />' + esc(t('model.cap_video')) + '</label>' +
+          '<label class="df-cap-pill"><input type="checkbox" id="df-mp-tools"' + (m.supportsTools !== false ? ' checked' : '') + ' />' + esc(t('model.cap_tools')) + '</label>' +
+          '<label class="df-cap-pill"><input type="checkbox" id="df-mp-reason"' + (m.reasoning ? ' checked' : '') + ' />' + esc(t('model.badge_reasoning')) + '</label>' +
+          '<label class="df-cap-pill"><input type="checkbox" id="df-mp-pres-reason"' + (m.preserveReasoning ? ' checked' : '') + ' />' + esc(t('model.cap_preserve_reasoning')) + '</label>' +
+          '<label class="df-cap-pill"><input type="checkbox" id="df-mp-role-orch"' + (!roles.length || roles.includes('orchestrator') ? ' checked' : '') + ' />' + esc(t('model.cap_orchestrator')) + '</label>' +
+          '<label class="df-cap-pill"><input type="checkbox" id="df-mp-role-exec"' + (!roles.length || roles.includes('executor') ? ' checked' : '') + ' />' + esc(t('model.cap_executor')) + '</label>' +
+        '</div>' +
+        '<div class="grid-2">' +
+          '<div class="field" style="margin:0;"><label>' + esc(t('model.display_name')) + '</label><input type="text" id="df-mp-name" value="' + esc(m.name || m.id) + '" /></div>' +
+          '<div class="field" style="margin:0;"><label>' + esc(t('model.context_window')) + '</label><input type="number" id="df-mp-ctx" value="' + (Number(m.contextWindow) || 200000) + '" /></div>' +
+          '<div class="field" style="margin:0;"><label>' + esc(t('model.max_output')) + '</label><input type="number" id="df-mp-max" value="' + (Number(m.maxTokens) || 32768) + '" /></div>' +
+          '<div class="field" style="margin:0;"><label>' + esc(t('model.thinking_mode')) + '</label>' +
+            '<select id="df-mp-think">' +
+              '<option value="off"' + (mode === 'off' ? ' selected' : '') + '>off</option>' +
+              '<option value="anthropic-adaptive"' + (mode === 'anthropic-adaptive' ? ' selected' : '') + '>anthropic-adaptive</option>' +
+              '<option value="enabled"' + (mode === 'enabled' ? ' selected' : '') + '>' + esc(t('model.thinking_enabled')) + '</option>' +
+            '</select></div>' +
+          '<div class="field" style="margin:0;"><label>' + esc(t('model.default_effort')) + '</label><input type="text" id="df-mp-effort" value="' + esc(m.thinking?.defaultLevel || 'high') + '" /></div>' +
+          '<div class="field" style="margin:0;"><label>' + esc(t('model.budget_tokens')) + '</label><input type="number" id="df-mp-budget" value="' + (Number(m.thinking?.budgetTokens) || 0) + '" /></div>' +
+          '<div class="field" style="margin:0;"><label>' + esc(t('model.compaction_effort')) + '</label>' +
+            '<select id="df-mp-compaction">' +
+              ['', 'off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'].map((ef) => '<option value="' + ef + '"' + ((m.compactionEffort || '') === ef ? ' selected' : '') + '>' + esc(ef || t('common.default')) + '</option>').join('') +
+            '</select></div>' +
+          '<div class="field" style="margin:0;"><label>' + esc(t('model.supported_efforts')) + '</label><input type="text" id="df-mp-efforts" value="' + esc((m.thinking?.efforts || ['low', 'medium', 'high']).join(', ')) + '" /></div>' +
+        '</div>' +
+        '<div class="grid-2">' +
+          '<div class="field" style="margin:0;"><label>' + esc(t('model.price_in')) + '</label><input type="number" id="df-mp-pin" min="0" step="any" value="' + esc(m.pricing?.inputPerM ?? '') + '" /></div>' +
+          '<div class="field" style="margin:0;"><label>' + esc(t('model.price_out')) + '</label><input type="number" id="df-mp-pout" min="0" step="any" value="' + esc(m.pricing?.outputPerM ?? '') + '" /></div>' +
+          '<div class="field" style="margin:0;"><label>' + esc(t('model.price_cache_read')) + '</label><input type="number" id="df-mp-pcr" min="0" step="any" value="' + esc(m.pricing?.cacheReadPerM ?? '') + '" /></div>' +
+          '<div class="field" style="margin:0;"><label>' + esc(t('model.price_cache_write')) + '</label><input type="number" id="df-mp-pcw" min="0" step="any" value="' + esc(m.pricing?.cacheCreatePerM ?? '') + '" /></div>' +
+        '</div>' +
+        '<div class="field" style="margin:0;"><label>' + esc(t('model.system_prompt')) + '</label><textarea id="df-mp-sys" rows="3">' + esc(m.systemPrompt || '') + '</textarea></div>' +
+      '</div>' +
+      '<div class="df-hub-sheet-foot">' +
+        '<button type="button" class="btn btn-primary" id="df-mparam-apply">' + esc(t('hub.apply_group_btn', { count: cnt })) + '</button>' +
+        '<button type="button" class="btn" id="df-hub-sheet-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '</div>';
+  }
+}
+
+async function dfHubRunToolTest(g, mid) {
+  const donor = g.providers.find((p) => p.enabled) || g.providers[0];
+  if (!donor) return;
+  const tKey = g.id + '::' + mid;
+  dfHub.testingToolKey = tKey;
+  const btn = $('#df-mparam-test-tools');
+  if (btn) { btn.disabled = true; btn.textContent = t('hub.testing_one'); }
+  try {
+    const res = await api('/api/test-tools', 'POST', {
+      providerId: donor.id,
+      modelId: mid,
+      baseUrl: donor.baseUrl,
+      api: donor.api,
+      auth: donor.auth,
+      apiKey: donor.apiKey || '',
+      accountId: donor.accountId || '',
+      customHeaders: donor.customHeaders || {},
+    });
+    const ok = !!res.ok;
+    dfHub.toolTestResults[tKey] = { ok, ms: Number(res.latencyMs || 0), error: res.error || '' };
+    if (ok) toast(t('provider.tool_ok', { provider: res.providerId || donor.id, model: res.modelId || mid, ms: res.latencyMs || 0 }));
+    else toast(t('provider.tool_failed', { error: res.error || 'Error' }), 'err');
+  } catch (err) {
+    dfHub.toolTestResults[tKey] = { ok: false, ms: 0, error: err.message || 'error' };
+    toast(t('provider.tool_error', { error: err.message || 'error' }), 'err');
+  } finally {
+    dfHub.testingToolKey = '';
+    const b2 = $('#df-mparam-test-tools');
+    if (b2) { b2.disabled = false; b2.textContent = t('common.test_tools'); }
+    const stat = $('#df-mparam-tool-stat');
+    const tr = dfHub.toolTestResults[tKey];
+    if (stat && tr) {
+      stat.innerHTML = tr.ok
+        ? '<span class="df-stat ok"><span class="df-sdot"></span>OK ' + (tr.ms ? tr.ms + 'ms' : '') + '</span>'
+        : '<span class="df-stat err"><span class="df-sdot"></span>' + esc(dfShortLabel(tr.error || 'Error', 28)) + '</span>';
+    }
+    renderDfConnectHub();
+  }
+}
+
+function dfHubApplyGroupTech() {
+  const g = dfHubBuildGroups().find((x) => x.id === dfHub.activeGroupId);
+  if (!g || !g.providers.length) return;
+  const baseUrl = ($('#df-tech-url')?.value || '').trim();
+  if (!baseUrl) {
+    toast(t('bulk.err_url'), 'err');
+    return;
+  }
+  const apiType = $('#df-tech-api')?.value || 'openai-compatible';
+  const authMode = $('#df-tech-auth')?.value || 'bearer';
+  const acctId = ($('#df-tech-acctid')?.value || '').trim();
+  const headers = {};
+  dfAll('#df-tech-headers .df-hdr-row').forEach((row) => {
+    const k = (row.querySelector('[data-hdr-k]')?.value || '').trim();
+    const v = (row.querySelector('[data-hdr-v]')?.value || '').trim();
+    if (k) headers[k] = v;
+  });
+  const firstPid = g.providers[0].id;
+  g.providers.forEach((p) => {
+    p.baseUrl = baseUrl;
+    p.api = apiType;
+    p.auth = authMode;
+    if (acctId) p.accountId = acctId;
+    else delete p.accountId;
+    if (Object.keys(headers).length) p.customHeaders = { ...headers };
+    else delete p.customHeaders;
+  });
+  // Re-anchor activeGroupId in case baseUrl or api changed for a Custom Provider
+  const updatedGroup = dfHubBuildGroups().find((x) => x.providers.some((p) => p.id === firstPid));
+  if (updatedGroup) dfHub.activeGroupId = updatedGroup.id;
+
+  dfHubCloseSheet();
+  markDirty(true);
+  renderProviders();
+  rerenderRoutingFormPreservingDrafts();
+  renderDfConnectHub();
+  toast(t('hub.tech_applied_toast', { count: g.providers.length }), 'ok');
+}
+
+function dfHubApplyModelParams() {
+  const g = dfHubBuildGroups().find((x) => x.id === dfHub.activeGroupId);
+  if (!g || !g.providers.length || !dfHub.sheet || dfHub.sheet.type !== 'model') return;
+  const mid = dfHub.sheet.mid;
+
+  const parsePrice = (sel) => {
+    const raw = ($(sel)?.value || '').trim();
+    if (!raw) return null;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 0) return NaN;
+    return n;
+  };
+  const pin = parsePrice('#df-mp-pin');
+  const pout = parsePrice('#df-mp-pout');
+  const pcr = parsePrice('#df-mp-pcr');
+  const pcw = parsePrice('#df-mp-pcw');
+  if ([pin, pout, pcr, pcw].some((n) => Number.isNaN(n))) {
+    toast(t('model.pricing_error'), 'err');
+    return;
+  }
+  const pricing = {};
+  if (pin !== null) pricing.inputPerM = pin;
+  if (pout !== null) pricing.outputPerM = pout;
+  if (pcr !== null) pricing.cacheReadPerM = pcr;
+  if (pcw !== null) pricing.cacheCreatePerM = pcw;
+
+  const inputs = [];
+  if ($('#df-mp-in-text')?.checked) inputs.push('text');
+  if ($('#df-mp-in-img')?.checked) inputs.push('image');
+  if ($('#df-mp-in-vid')?.checked) inputs.push('video');
+  if (!inputs.length) inputs.push('text');
+
+  const roles = [];
+  if ($('#df-mp-role-orch')?.checked) roles.push('orchestrator');
+  if ($('#df-mp-role-exec')?.checked) roles.push('executor');
+
+  const name = ($('#df-mp-name')?.value || '').trim() || mid;
+  const ctxVal = Number($('#df-mp-ctx')?.value || 0);
+  const maxVal = Number($('#df-mp-max')?.value || 0);
+  const thinkMode = $('#df-mp-think')?.value || 'off';
+  const defEffort = ($('#df-mp-effort')?.value || '').trim() || 'high';
+  const budget = Math.max(0, Number($('#df-mp-budget')?.value || 0) || 0);
+  const efforts = String($('#df-mp-efforts')?.value || '')
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const compaction = $('#df-mp-compaction')?.value || '';
+  const sysPrompt = $('#df-mp-sys')?.value || '';
+  const supportsTools = Boolean($('#df-mp-tools')?.checked);
+  const reasoning = Boolean($('#df-mp-reason')?.checked);
+  const preserveReasoning = Boolean($('#df-mp-pres-reason')?.checked);
+
+  g.providers.forEach((p) => {
+    for (const m of (p.models || [])) {
+      if (m.id !== mid) continue;
+      m.name = name;
+      if (ctxVal > 0) m.contextWindow = ctxVal;
+      if (maxVal > 0) m.maxTokens = maxVal;
+      m.inputs = inputs.slice();
+      m.supportsTools = supportsTools;
+      m.reasoning = reasoning;
+      if (preserveReasoning) m.preserveReasoning = true;
+      else delete m.preserveReasoning;
+      m.thinking = {
+        mode: thinkMode,
+        efforts: efforts.length ? efforts.slice() : ['low', 'medium', 'high'],
+        defaultLevel: defEffort,
+        ...(thinkMode === 'enabled' && budget > 0 ? { budgetTokens: budget } : {}),
+      };
+      if (compaction) m.compactionEffort = compaction;
+      else delete m.compactionEffort;
+      if (sysPrompt.trim()) m.systemPrompt = sysPrompt;
+      else delete m.systemPrompt;
+      if (Object.keys(pricing).length) m.pricing = { ...pricing };
+      else delete m.pricing;
+      if (roles.length === 1) m.roles = roles.slice();
+      else delete m.roles;
+    }
+  });
+
+  dfHubCloseSheet();
+  markDirty(true);
+  renderProviders();
+  rerenderRoutingFormPreservingDrafts();
+  renderDfConnectHub();
+  toast(t('hub.model_applied_toast', { id: mid, count: g.providers.length }), 'ok');
 }
 
 function initDfConnectHub() {
@@ -748,7 +1083,7 @@ function initDfConnectHub() {
       dfHub.editingPid = '';
       dfHub.pickerOpen = false;
       dfHub.pickerModels = [];
-      dfHub.rawVisible = false;
+      dfHubCloseSheet();
       renderDfConnectHub();
       return;
     }
@@ -756,8 +1091,13 @@ function initDfConnectHub() {
       dfHub.activeGroupId = '';
       dfHub.editingPid = '';
       dfHub.pickerOpen = false;
-      dfHub.rawVisible = false;
+      dfHubCloseSheet();
       renderDfConnectHub();
+      return;
+    }
+    if (tgt.closest('#df-hub-open-tech')) {
+      if (dfHub.sheet && dfHub.sheet.type === 'groupTech') dfHubCloseSheet();
+      else { dfHub.sheet = { type: 'groupTech' }; renderDfHubSheet(); }
       return;
     }
     if (tgt.closest('#df-hub-add-key') || tgt.closest('#df-hub-empty-add')) {
@@ -781,11 +1121,6 @@ function initDfConnectHub() {
       if (g) dfHubFetchGroupModels(g);
       return;
     }
-    if (tgt.closest('#df-hub-raw-toggle')) {
-      dfHub.rawVisible = !dfHub.rawVisible;
-      renderDfConnectHub();
-      return;
-    }
     const pickChip = tgt.closest('[data-hub-pickm]');
     if (pickChip) {
       const g = dfHubBuildGroups().find((x) => x.id === dfHub.activeGroupId);
@@ -794,11 +1129,24 @@ function initDfConnectHub() {
       if (g && mObj) dfHubToggleGroupModel(g, mObj);
       return;
     }
-    const rmChip = tgt.closest('[data-hub-gmodel]');
-    if (rmChip) {
+    const rmModelBtn = tgt.closest('[data-hub-rm-model]');
+    if (rmModelBtn) {
+      e.stopPropagation();
       const g = dfHubBuildGroups().find((x) => x.id === dfHub.activeGroupId);
-      const mid = rmChip.getAttribute('data-hub-gmodel');
-      if (g && mid) dfHubToggleGroupModel(g, { id: mid });
+      const mid = rmModelBtn.getAttribute('data-hub-rm-model');
+      if (g && mid) {
+        dfHubToggleGroupModel(g, { id: mid });
+        toast(t('hub.model_removed_toast', { id: mid, count: g.providers.length }), 'ok');
+      }
+      return;
+    }
+    const openModelChip = tgt.closest('[data-hub-open-model]');
+    if (openModelChip) {
+      const mid = openModelChip.getAttribute('data-hub-open-model');
+      if (mid) {
+        if (dfHub.sheet && dfHub.sheet.type === 'model' && dfHub.sheet.mid === mid) dfHubCloseSheet();
+        else { dfHub.sheet = { type: 'model', mid }; renderDfHubSheet(); }
+      }
       return;
     }
     const asw = tgt.closest('[data-hub-asw]');
@@ -890,4 +1238,59 @@ function initDfConnectHub() {
       if (p) { p.apiKey = tgt.value; markDirty(true); }
     }
   });
+
+  const scrimEl = $('#df-hub-sheet-scrim');
+  if (scrimEl) scrimEl.onclick = dfHubCloseSheet;
+
+  const sheetEl = $('#df-hub-sheet');
+  if (sheetEl && typeof sheetEl.addEventListener === 'function') {
+    sheetEl.addEventListener('click', (e) => {
+      const tgt = e.target;
+      if (!tgt || !tgt.closest) return;
+      if (tgt.closest('#df-hub-sheet-close') || tgt.closest('#df-hub-sheet-cancel')) {
+        dfHubCloseSheet();
+        return;
+      }
+      if (tgt.closest('#df-tech-add-hdr')) {
+        const list = $('#df-tech-headers');
+        if (list) list.insertAdjacentHTML('beforeend', dfHubHdrRowHtml('', ''));
+        return;
+      }
+      const rmHdr = tgt.closest('[data-hdr-rm]');
+      if (rmHdr) {
+        rmHdr.closest('.df-hdr-row')?.remove?.();
+        return;
+      }
+      if (tgt.closest('#df-tech-apply')) {
+        dfHubApplyGroupTech();
+        return;
+      }
+      if (tgt.closest('#df-mparam-test-tools')) {
+        const g = dfHubBuildGroups().find((x) => x.id === dfHub.activeGroupId);
+        if (g && dfHub.sheet && dfHub.sheet.type === 'model') {
+          dfHubRunToolTest(g, dfHub.sheet.mid);
+        }
+        return;
+      }
+      if (tgt.closest('#df-mparam-delete')) {
+        const g = dfHubBuildGroups().find((x) => x.id === dfHub.activeGroupId);
+        if (g && dfHub.sheet && dfHub.sheet.type === 'model') {
+          const mid = dfHub.sheet.mid;
+          dfHubCloseSheet();
+          dfHubToggleGroupModel(g, { id: mid });
+          toast(t('hub.model_removed_toast', { id: mid, count: g.providers.length }), 'ok');
+        }
+        return;
+      }
+      if (tgt.closest('#df-mparam-apply')) {
+        dfHubApplyModelParams();
+      }
+    });
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && dfHub.sheet) dfHubCloseSheet();
+    });
+  }
 }

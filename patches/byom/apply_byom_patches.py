@@ -911,6 +911,8 @@ def patch_studio_ui(root: str, patch_dir: str) -> None:
         </div>
         <div id="df-hub-detail-view" class="hidden" style="display:flex;flex-direction:column;gap:12px;"></div>
       </div>
+      <div class="df-hub-scrim" id="df-hub-sheet-scrim" hidden></div>
+      <div class="df-hub-sheet" id="df-hub-sheet" role="dialog" aria-modal="true" hidden></div>
 
 """
     replace_once(
