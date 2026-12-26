@@ -579,6 +579,14 @@ def patch_studio_ui(root: str, patch_dir: str) -> None:
         "studio_i18n_test.go verify placeholder interpolation across all 4 locales",
     )
 
+    upgrade_test = os.path.join(root, "internal/server/studio_upgrade_test.go")
+    replace_once(
+        upgrade_test,
+        "const { state, renderUsage } = ctx.test;\nstate.config = { providers: [{ id: 'p', name: 'Provider', enabled: true, api: 'openai-compatible', models: [] }] };",
+        "const { state, renderUsage } = ctx.test;\nstate.lang = 'en';\nstate.config = { providers: [{ id: 'p', name: 'Provider', enabled: true, api: 'openai-compatible', models: [] }] };",
+        "studio_upgrade_test.go set en locale for English cost label assertions",
+    )
+
     # 8. 9Router-style Usage Dashboard (1:1 with Driveflare mockup, zero legacy KPI duplication)
     insights_html = """      <div id="df-insights">
         <div class="df-usage-tabs" id="df-usage-tabs" role="tablist">

@@ -2,6 +2,12 @@
 const DF_HUE_KEY = 'byom_studio_hue';
 const DF_HUES = ['230', '175', '330', '25', '285', '140'];
 
+function dfAll(sel) {
+  return (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function')
+    ? Array.from(document.querySelectorAll(sel))
+    : [];
+}
+
 function getStoredHue() {
   try {
     const v = typeof localStorage !== 'undefined' ? localStorage.getItem(DF_HUE_KEY) : '';
@@ -21,7 +27,7 @@ function updateDriveflareChromeMeta() {
   }
   const override = getThemeOverride();
   const modeVal = override || 'auto';
-  $$('#df-theme-seg .seg-btn').forEach((b) => {
+  dfAll('#df-theme-seg .seg-btn').forEach((b) => {
     const on = b.dataset?.dfTheme === modeVal;
     b.classList?.toggle('active', on);
     b.setAttribute?.('aria-pressed', on ? 'true' : 'false');
@@ -36,7 +42,7 @@ function applyDriveflareHue(hue) {
   try {
     if (typeof localStorage !== 'undefined') localStorage.setItem(DF_HUE_KEY, safe);
   } catch {}
-  $$('#df-hue-row .df-hue-btn').forEach((b) => {
+  dfAll('#df-hue-row .df-hue-btn').forEach((b) => {
     const on = b.dataset?.dfHue === safe;
     b.classList?.toggle('active', on);
     b.setAttribute?.('aria-pressed', on ? 'true' : 'false');
@@ -74,7 +80,7 @@ function initDriveflareAppearance() {
   if (scrim) scrim.onclick = closeDriveflareAppearance;
   const closeBtn = $('#btn-appearance-close');
   if (closeBtn) closeBtn.onclick = closeDriveflareAppearance;
-  $$('#df-theme-seg .seg-btn').forEach((b) => {
+  dfAll('#df-theme-seg .seg-btn').forEach((b) => {
     b.onclick = () => {
       const v = b.dataset?.dfTheme || 'auto';
       try {
@@ -85,7 +91,7 @@ function initDriveflareAppearance() {
       updateDriveflareChromeMeta();
     };
   });
-  $$('#df-hue-row .df-hue-btn').forEach((b) => {
+  dfAll('#df-hue-row .df-hue-btn').forEach((b) => {
     b.onclick = () => applyDriveflareHue(b.dataset?.dfHue || '230');
   });
   if (typeof document !== 'undefined' && document.addEventListener) {

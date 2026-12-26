@@ -156,7 +156,7 @@ function dfBuildTopoGroups(sum) {
 
 function dfTopoApplyCam() {
   const vp = $('#df-topo-vp');
-  if (vp) {
+  if (vp && typeof vp.setAttribute === 'function') {
     vp.setAttribute('transform', 'translate(' + dfTopo.cam.x.toFixed(1) + ',' + dfTopo.cam.y.toFixed(1) + ') scale(' + dfTopo.cam.scale.toFixed(3) + ')');
   }
   const pct = $('#df-topo-zoom-pct');
@@ -405,10 +405,10 @@ function dfRenderTopology(sum, forceRebuild) {
   }
   const allBtn = $('#df-topo-mode-all');
   if (allBtn) allBtn.textContent = t('insight.topo_mode_all', { count: totalAccts });
-  $$('#df-topo-mode-seg .seg-btn').forEach((b) => {
+  dfAll('#df-topo-mode-seg .seg-btn').forEach((b) => {
     const on = b.dataset.dfTmode === dfTopo.mode;
     b.classList.toggle('active', on);
-    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.setAttribute?.('aria-pressed', on ? 'true' : 'false');
   });
 
   const crumbBar = $('#df-topo-crumb');
@@ -418,16 +418,16 @@ function dfRenderTopology(sum, forceRebuild) {
   if (!groups.length) {
     dfTopo.sig = '';
     dfTopo.edges = [];
-    if (crumbBar) crumbBar.classList.add('hidden');
+    if (crumbBar) crumbBar.classList?.toggle?.('hidden', true);
     const svg = $('#df-topo-svg');
     if (svg) svg.innerHTML = '';
     const empty = $('#df-topo-empty');
-    if (empty) empty.classList.remove('hidden');
+    if (empty) empty.classList?.toggle?.('hidden', false);
     dfTopoSetBanner('var(--m-outline)', t('insight.topo_idle'), '—');
     return;
   }
   const empty = $('#df-topo-empty');
-  if (empty) empty.classList.add('hidden');
+  if (empty) empty.classList?.toggle?.('hidden', true);
 
   const sig = [
     dfTopo.mode,
@@ -443,7 +443,7 @@ function dfRenderTopology(sum, forceRebuild) {
     let edgesSvg = '', hubSvg = '', nodesSvg = '';
 
     if (dfTopo.mode === 'group' && !dfTopo.drillGroupId) {
-      if (crumbBar) crumbBar.classList.add('hidden');
+      if (crumbBar) crumbBar.classList?.toggle?.('hidden', true);
       if (hint) hint.textContent = t('insight.topo_hint_group');
 
       const n = groups.length;
@@ -533,7 +533,7 @@ function dfRenderTopology(sum, forceRebuild) {
     } else if (dfTopo.drillGroupId) {
       // DRILLDOWN: Focused spacious horizontal tree for one provider group's accounts
       const g = groups.find((x) => x.id === dfTopo.drillGroupId) || groups[0];
-      if (crumbBar) crumbBar.classList.remove('hidden');
+      if (crumbBar) crumbBar.classList?.toggle?.('hidden', false);
       if (crumbTitle) crumbTitle.textContent = g.name + ' (' + g.accounts.length + ' · ' + g.strategy + ')';
       if (hint) hint.textContent = t('insight.topo_hint_pan');
 
@@ -574,7 +574,7 @@ function dfRenderTopology(sum, forceRebuild) {
       });
     } else {
       // ALL ACCOUNTS 2-TIER TREE: Gateway -> Groups -> Every Account (scales cleanly to 20+ accounts!)
-      if (crumbBar) crumbBar.classList.add('hidden');
+      if (crumbBar) crumbBar.classList?.toggle?.('hidden', true);
       if (hint) hint.textContent = t('insight.topo_hint_pan');
 
       const rowH = 74;
@@ -788,10 +788,10 @@ function dfRenderPoolsCard(sum) {
   }
   const pooled = [...groups.values()].filter((g) => g.length >= 2);
   if (!pooled.length) {
-    host.classList.add('hidden');
+    host.classList?.toggle?.('hidden', true);
     return;
   }
-  host.classList.remove('hidden');
+  host.classList?.toggle?.('hidden', false);
   const statsByProv = new Map((sum.byProvider || []).map((x) => [x.providerId, x]));
   const strat = state.config?.routing?.providerPoolStrategy || 'off';
   const sticky = state.config?.routing?.providerPoolStickyLimit || 3;
@@ -1016,18 +1016,18 @@ function renderDfUsageInsights() {
   dfRenderLogsView(sum);
   dfApplyUsageViewVisibility();
 
-  $$('#df-insights [data-df-mode]').forEach((b) => {
+  dfAll('#df-insights [data-df-mode]').forEach((b) => {
     const on = dfUsage[b.dataset.dfTarget + 'Mode'] === b.dataset.dfMode;
     b.classList.toggle('active', on);
-    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.setAttribute?.('aria-pressed', on ? 'true' : 'false');
   });
-  $$('#df-period-row .df-chip').forEach((c) => c.classList.toggle('active', c.dataset.dfPeriod === dfUsage.period));
-  $$('#df-usage-tabs .df-usage-tab').forEach((b) => {
+  dfAll('#df-period-row .df-chip').forEach((c) => c.classList.toggle('active', c.dataset.dfPeriod === dfUsage.period));
+  dfAll('#df-usage-tabs .df-usage-tab').forEach((b) => {
     const on = b.dataset.dfView === dfUsage.view;
     b.classList.toggle('active', on);
-    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.setAttribute?.('aria-pressed', on ? 'true' : 'false');
   });
-  $$('#df-log-chips .df-chip').forEach((c) => c.classList.toggle('active', c.dataset.dfLogf === dfUsage.logFilter));
+  dfAll('#df-log-chips .df-chip').forEach((c) => c.classList.toggle('active', c.dataset.dfLogf === dfUsage.logFilter));
 }
 
 function dfBindTopoPanZoom() {
@@ -1099,28 +1099,28 @@ function initDfUsageInsights() {
   dfConnectTopologySSE();
   dfBindTopoPanZoom();
 
-  $$('#df-usage-tabs .df-usage-tab').forEach((b) => {
+  dfAll('#df-usage-tabs .df-usage-tab').forEach((b) => {
     b.onclick = () => {
       dfUsage.view = b.dataset.dfView || 'overview';
       renderDfUsageInsights();
       if (dfUsage.view === 'overview') setTimeout(dfTopoFitView, 30);
     };
   });
-  $$('#df-period-row .df-chip').forEach((c) => {
+  dfAll('#df-period-row .df-chip').forEach((c) => {
     c.onclick = () => {
       dfUsage.period = c.dataset.dfPeriod || 'all';
       state.chartRange = dfUsage.period === '24h' ? 'hourly' : 'daily';
-      $$('#chart-range .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.range === state.chartRange));
+      dfAll('#chart-range .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.range === state.chartRange));
       renderUsage();
     };
   });
-  $$('#df-insights [data-df-mode]').forEach((b) => {
+  dfAll('#df-insights [data-df-mode]').forEach((b) => {
     b.onclick = () => {
       dfUsage[b.dataset.dfTarget + 'Mode'] = b.dataset.dfMode;
       renderDfUsageInsights();
     };
   });
-  $$('#df-topo-mode-seg .seg-btn').forEach((b) => {
+  dfAll('#df-topo-mode-seg .seg-btn').forEach((b) => {
     b.onclick = () => {
       dfTopo.mode = b.dataset.dfTmode || 'group';
       dfTopo.drillGroupId = '';
@@ -1153,7 +1153,7 @@ function initDfUsageInsights() {
     });
   }
 
-  $$('#df-log-chips .df-chip').forEach((c) => {
+  dfAll('#df-log-chips .df-chip').forEach((c) => {
     c.onclick = () => {
       dfUsage.logFilter = c.dataset.dfLogf || 'all';
       renderDfUsageInsights();
