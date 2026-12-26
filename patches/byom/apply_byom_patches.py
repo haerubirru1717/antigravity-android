@@ -181,6 +181,41 @@ def patch_server_studio_nav(root: str) -> None:
     )
     replace_once(p, old, new, "server/server.go protectStudioNavigation routes")
 
+    replace_once(
+        p,
+        "\tproxyMu              sync.Mutex\n\tlastProxyURL         string\n}",
+        "\tproxyMu              sync.Mutex\n\tlastProxyURL         string\n\tinflight             inFlightBroker\n}",
+        "server/server.go add inflightBroker field",
+    )
+
+    proxy_p = os.path.join(root, "internal/server/proxy.go")
+    replace_once(
+        proxy_p,
+        "\t\tvar attempt upstreamAttempt\n\t\tif callErr == nil {\n\t\t\tswitch target.Provider.API {",
+        "\t\tvar attempt upstreamAttempt\n\t\tif callErr == nil {\n\t\t\ts.inflight.Start(InFlightEvent{\n\t\t\t\tID:          reqID,\n\t\t\t\tProviderID:  target.Provider.ID,\n\t\t\t\tModelID:     target.Model.ID,\n\t\t\t\tModelRef:    target.Ref,\n\t\t\t\tRouteReason: target.Reason,\n\t\t\t\tActive:      true,\n\t\t\t})\n\t\t\tswitch target.Provider.API {",
+        "server/proxy.go emit inflight start",
+    )
+    replace_once(
+        proxy_p,
+        "\t\t\tdefault:\n\t\t\t\tstatusCode, ttftMs, usage, callErr = s.executeAnthropicTarget(r.Context(), w, cfg, attemptReq, target, isStream, wantSSE, &attempt.effort, approxIn)\n\t\t\t}\n\t\t}",
+        "\t\t\tdefault:\n\t\t\t\tstatusCode, ttftMs, usage, callErr = s.executeAnthropicTarget(r.Context(), w, cfg, attemptReq, target, isStream, wantSSE, &attempt.effort, approxIn)\n\t\t\t}\n\t\t\ts.inflight.End(reqID)\n\t\t}",
+        "server/proxy.go emit inflight end",
+    )
+
+    api_p = os.path.join(root, "internal/server/api.go")
+    replace_once(
+        api_p,
+        "\tch, unsub := s.telemetry.Subscribe()\n\tdefer unsub()\n\n\tticker := time.NewTicker(15 * time.Second)\n\tdefer ticker.Stop()\n\n\t_, _ = io.WriteString(w, \": connected\\n\\n\")\n\tflusher.Flush()",
+        "\tch, unsub := s.telemetry.Subscribe()\n\tdefer unsub()\n\tifCh, ifUnsub := s.inflight.Subscribe()\n\tdefer ifUnsub()\n\n\tticker := time.NewTicker(15 * time.Second)\n\tdefer ticker.Stop()\n\n\t_, _ = io.WriteString(w, \": connected\\n\\n\")\n\tfor _, ev := range s.inflight.Snapshot() {\n\t\tif b, err := json.Marshal(ev); err == nil {\n\t\t\t_, _ = fmt.Fprintf(w, \"event: inflight\\ndata: %s\\n\\n\", b)\n\t\t}\n\t}\n\tflusher.Flush()",
+        "server/api.go subscribe inflight SSE + snapshot",
+    )
+    replace_once(
+        api_p,
+        "\t\tcase <-ticker.C:\n\t\t\t_, _ = io.WriteString(w, \": ping\\n\\n\")",
+        "\t\tcase ev, open := <-ifCh:\n\t\t\tif !open {\n\t\t\t\treturn\n\t\t\t}\n\t\t\tif b, err := json.Marshal(ev); err == nil {\n\t\t\t\t_, _ = fmt.Fprintf(w, \"event: inflight\\ndata: %s\\n\\n\", b)\n\t\t\t\tflusher.Flush()\n\t\t\t}\n\t\tcase <-ticker.C:\n\t\t\t_, _ = io.WriteString(w, \": ping\\n\\n\")",
+        "server/api.go stream event: inflight on SSE",
+    )
+
     studio_p = os.path.join(root, "internal/server/studio.go")
     old_studio = "// handleStudioUI serves BYOM Studio at /studio for users who want it in a"
     new_studio = (
@@ -207,7 +242,7 @@ def patch_server_studio_nav(root: str) -> None:
     replace_once(studio_p, old_studio, new_studio, "server/studio.go protectStudioNavigation")
 
 
-def patch_studio_ui(root: str) -> None:
+def patch_studio_ui(root: str, patch_dir: str) -> None:
     tmpl = os.path.join(root, "plugin/sidecars/byom_studio/src/ui.tmpl.html")
 
     # 1. HTML controls in Routing card (matching existing field/select/number tokens)
@@ -290,9 +325,167 @@ def patch_studio_ui(root: str) -> None:
     )
     replace_once(tmpl, old_listener, new_listener, "ui.tmpl.html pool strategy change listener")
 
-    # 5. Update all 3 locale files cleanly (required by scripts/build_studio.mjs & studio_i18n_test.go)
+    # 5. Driveflare Material 3 Expressive visual overhaul + mobile bottom nav + Appearance sheet + Indonesian default
+    replace_once(
+        tmpl,
+        '<meta name="viewport" content="width=device-width, initial-scale=1" />',
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />\n<meta name="theme-color" content="#111317" />',
+        "ui.tmpl.html viewport-fit=cover + theme-color meta",
+    )
+
+    with open(os.path.join(patch_dir, "driveflare_studio.css"), "r", encoding="utf-8") as f:
+        df_css = f.read()
+    replace_once(
+        tmpl,
+        "  @media (max-width: 460px) {\n    :root { --pad-x: 12px; }\n    .grid-2, .kpi-strip, .quota-grid { grid-template-columns: 1fr; }\n    .kpi-cell { border-right: none; }\n    .kpi-cell:nth-last-child(-n+2) { border-bottom: 1px solid var(--by-line); }\n    .kpi-cell:last-child { border-bottom: none; }\n    .hdr-row { grid-template-columns: 1fr; }\n  }\n</style>",
+        "  @media (max-width: 460px) {\n    :root { --pad-x: 12px; }\n    .grid-2, .kpi-strip, .quota-grid { grid-template-columns: 1fr; }\n    .kpi-cell { border-right: none; }\n    .kpi-cell:nth-last-child(-n+2) { border-bottom: 1px solid var(--by-line); }\n    .kpi-cell:last-child { border-bottom: none; }\n    .hdr-row { grid-template-columns: 1fr; }\n  }\n"
+        + df_css
+        + "\n</style>",
+        "ui.tmpl.html inject driveflare_studio.css",
+    )
+
+    old_header_nav = (
+        '        <div class="segmented lang-toggle" id="lang-toggle" role="group" aria-label="Language" data-i18n-aria-label="nav.lang_aria">\n'
+        '          <button type="button" class="seg-btn active" data-lang="en" aria-pressed="true">EN</button>\n'
+        '          <button type="button" class="seg-btn" data-lang="vi" aria-pressed="false">VI</button>\n'
+        '          <button type="button" class="seg-btn" data-lang="zh" aria-pressed="false">中文</button>\n'
+        '        </div>\n'
+        '        <button type="button" class="icon-btn" id="btn-refresh" title="Refresh" aria-label="Refresh status" data-i18n-title="nav.refresh" data-i18n-aria-label="nav.refresh_aria">\n'
+        '          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67L13.5 5.5"/><path d="M13.5 2.5v3h-3"/></svg>\n'
+        '        </button>\n'
+        '        <button type="button" class="icon-btn" id="btn-theme" title="Theme: following host" aria-label="Toggle color theme">\n'
+        '          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.75"/><path d="M8 1.75v1.5M8 12.75v1.5M3.58 3.58l1.06 1.06M11.36 11.36l1.06 1.06M1.75 8h1.5M12.75 8h1.5M3.58 12.42l1.06-1.06M11.36 4.64l1.06-1.06"/></svg>\n'
+        '        </button>\n'
+        '      </div>\n'
+        '    </div>\n'
+        '    <nav class="tabs" id="tabs" role="tablist" aria-label="BYOM Studio sections" data-i18n-aria-label="nav.tabs_aria">\n'
+        '      <button type="button" role="tab" id="tabbtn-models" class="tab active" data-tab="models" aria-controls="panel-models" aria-selected="true"><span data-i18n="nav.models">Models</span> <span class="tab-count" id="cnt-models"></span></button>\n'
+        '      <button type="button" role="tab" id="tabbtn-usage" class="tab" data-tab="usage" aria-controls="panel-usage" aria-selected="false" tabindex="-1" data-i18n="nav.usage">Usage</button>\n'
+        '      <button type="button" role="tab" id="tabbtn-connect" class="tab" data-tab="connect" aria-controls="panel-connect" aria-selected="false" tabindex="-1"><span data-i18n="nav.connect">Connect</span> <span class="tab-count" id="cnt-prov"></span></button>\n'
+        '      <button type="button" role="tab" id="tabbtn-more" class="tab" data-tab="more" aria-controls="panel-more" aria-selected="false" tabindex="-1" data-i18n="nav.more">More</button>\n'
+        '      <button type="button" role="tab" id="tabbtn-advanced" class="tab" data-tab="advanced" aria-controls="panel-advanced" aria-selected="false" tabindex="-1" data-i18n="nav.advanced">Advanced</button>\n'
+        '    </nav>'
+    )
+    new_header_nav = (
+        '        <button type="button" class="icon-btn" id="btn-refresh" title="Refresh" aria-label="Refresh status" data-i18n-title="nav.refresh" data-i18n-aria-label="nav.refresh_aria">\n'
+        '          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>\n'
+        '        </button>\n'
+        '        <button type="button" class="icon-btn" id="btn-theme" title="Appearance &amp; Language" aria-label="Appearance &amp; Language">\n'
+        '          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="13.5" cy="6.5" r="1"/><circle cx="17.5" cy="10.5" r="1"/><circle cx="8.5" cy="7.5" r="1"/><circle cx="6.5" cy="12.5" r="1"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.5-.72 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c3.31 0 6-2.69 6-6 0-4.96-4.49-9-10-9z"/></svg>\n'
+        '        </button>\n'
+        '      </div>\n'
+        '    </div>\n'
+        '    <nav class="tabs" id="tabs" role="tablist" aria-label="BYOM Studio sections" data-i18n-aria-label="nav.tabs_aria">\n'
+        '      <button type="button" role="tab" id="tabbtn-models" class="tab active" data-tab="models" aria-controls="panel-models" aria-selected="true"><span class="tab-pill"><svg class="tab-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg><span class="tab-count" id="cnt-models"></span></span><span class="tab-label" id="tabbtn-models-label" data-i18n="nav.models">Model</span></button>\n'
+        '      <button type="button" role="tab" id="tabbtn-usage" class="tab" data-tab="usage" aria-controls="panel-usage" aria-selected="false" tabindex="-1"><span class="tab-pill"><svg class="tab-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16"/><rect x="6" y="11" width="3" height="8" rx="1"/><rect x="11" y="6" width="3" height="13" rx="1"/><rect x="16" y="9" width="3" height="10" rx="1"/></svg></span><span class="tab-label" id="tabbtn-usage-label" data-i18n="nav.usage">Pemakaian</span></button>\n'
+        '      <button type="button" role="tab" id="tabbtn-connect" class="tab" data-tab="connect" aria-controls="panel-connect" aria-selected="false" tabindex="-1"><span class="tab-pill"><svg class="tab-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="tab-count" id="cnt-prov"></span></span><span class="tab-label" id="tabbtn-connect-label" data-i18n="nav.connect">Koneksi</span></button>\n'
+        '      <button type="button" role="tab" id="tabbtn-more" class="tab" data-tab="more" aria-controls="panel-more" aria-selected="false" tabindex="-1"><span class="tab-pill"><svg class="tab-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="11" cy="18" r="2" fill="currentColor"/></svg></span><span class="tab-label" id="tabbtn-more-label" data-i18n="nav.more">Lainnya</span></button>\n'
+        '      <button type="button" role="tab" id="tabbtn-advanced" class="tab" data-tab="advanced" aria-controls="panel-advanced" aria-selected="false" tabindex="-1"><span class="tab-pill"><svg class="tab-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span class="tab-label" id="tabbtn-advanced-label" data-i18n="nav.advanced">Lanjutan</span></button>\n'
+        '    </nav>'
+    )
+    replace_once(tmpl, old_header_nav, new_header_nav, "ui.tmpl.html Driveflare header & icon bottom nav")
+
+    appearance_sheet_html = (
+        '<div class="df-scrim" id="appearance-scrim" hidden></div>\n'
+        '<div class="df-sheet" id="appearance-sheet" role="dialog" aria-labelledby="appearance-title" hidden>\n'
+        '  <div class="df-sheet-handle" aria-hidden="true"></div>\n'
+        '  <div class="df-sheet-head">\n'
+        '    <span class="df-sheet-title" id="appearance-title" data-i18n="appearance.title">Tampilan &amp; Bahasa</span>\n'
+        '    <button type="button" class="icon-btn" id="btn-appearance-close" aria-label="Close" data-i18n-aria-label="common.close">\n'
+        '      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>\n'
+        '    </button>\n'
+        '  </div>\n'
+        '  <div class="df-stack">\n'
+        '    <div class="df-stack-card">\n'
+        '      <div class="df-stack-label" data-i18n="appearance.theme">Tema</div>\n'
+        '      <div class="df-seg" id="df-theme-seg" role="group">\n'
+        '        <button type="button" class="seg-btn active" data-df-theme="auto" aria-pressed="true" data-i18n="appearance.theme_auto">Sistem</button>\n'
+        '        <button type="button" class="seg-btn" data-df-theme="light" aria-pressed="false" data-i18n="appearance.theme_light">Terang</button>\n'
+        '        <button type="button" class="seg-btn" data-df-theme="dark" aria-pressed="false" data-i18n="appearance.theme_dark">Gelap</button>\n'
+        '      </div>\n'
+        '    </div>\n'
+        '    <div class="df-stack-card">\n'
+        '      <div class="df-stack-label" data-i18n="appearance.accent">Warna aksen</div>\n'
+        '      <div class="df-hue-row" id="df-hue-row">\n'
+        '        <button type="button" class="df-hue-btn active" data-df-hue="230" aria-label="Biru" aria-pressed="true" style="background:hsl(230 60% 52%)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg></button>\n'
+        '        <button type="button" class="df-hue-btn" data-df-hue="175" aria-label="Toska" aria-pressed="false" style="background:hsl(175 60% 42%)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg></button>\n'
+        '        <button type="button" class="df-hue-btn" data-df-hue="330" aria-label="Merah Muda" aria-pressed="false" style="background:hsl(330 60% 52%)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg></button>\n'
+        '        <button type="button" class="df-hue-btn" data-df-hue="25" aria-label="Jingga" aria-pressed="false" style="background:hsl(25 70% 50%)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg></button>\n'
+        '        <button type="button" class="df-hue-btn" data-df-hue="285" aria-label="Ungu" aria-pressed="false" style="background:hsl(285 60% 54%)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg></button>\n'
+        '        <button type="button" class="df-hue-btn" data-df-hue="140" aria-label="Hijau" aria-pressed="false" style="background:hsl(140 55% 42%)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg></button>\n'
+        '      </div>\n'
+        '    </div>\n'
+        '    <div class="df-stack-card">\n'
+        '      <div class="df-stack-label" data-i18n="appearance.language">Bahasa</div>\n'
+        '      <div class="segmented lang-toggle df-seg" id="lang-toggle" role="group" aria-label="Language" data-i18n-aria-label="nav.lang_aria">\n'
+        '        <button type="button" class="seg-btn active" data-lang="id" aria-pressed="true">ID</button>\n'
+        '        <button type="button" class="seg-btn" data-lang="en" aria-pressed="false">EN</button>\n'
+        '        <button type="button" class="seg-btn" data-lang="vi" aria-pressed="false">VI</button>\n'
+        '        <button type="button" class="seg-btn" data-lang="zh" aria-pressed="false">中文</button>\n'
+        '      </div>\n'
+        '    </div>\n'
+        '  </div>\n'
+        '</div>\n\n'
+    )
+    replace_once(
+        tmpl,
+        '<div class="confirm-backdrop" id="confirm-backdrop" hidden>',
+        appearance_sheet_html + '<div class="confirm-backdrop" id="confirm-backdrop" hidden>',
+        "ui.tmpl.html add Driveflare Appearance & Language sheet",
+    )
+
+    replace_once(
+        tmpl,
+        "const LANGS = ['en', 'vi', 'zh'];\nconst HTML_LANG = { en: 'en', vi: 'vi', zh: 'zh-CN' };\nfunction normLang(v) { return LANGS.includes(v) ? v : 'en'; }\n\nfunction getStoredLang() {\n  try {\n    const v = typeof localStorage !== 'undefined' ? localStorage.getItem(LANG_KEY) : '';\n    return normLang(v);\n  } catch {\n    return 'en';\n  }\n}",
+        "const LANGS = ['id', 'en', 'vi', 'zh'];\nconst HTML_LANG = { id: 'id', en: 'en', vi: 'vi', zh: 'zh-CN' };\nfunction normLang(v) { return LANGS.includes(v) ? v : 'id'; }\n\nfunction getStoredLang() {\n  try {\n    const v = typeof localStorage !== 'undefined' ? localStorage.getItem(LANG_KEY) : '';\n    return normLang(v);\n  } catch {\n    return 'id';\n  }\n}",
+        "ui.tmpl.html default Bahasa Indonesia (id) + 4 locales",
+    )
+
+    replace_once(
+        tmpl,
+        "  updateThemeButton(override, root.dataset.theme || 'light');\n}",
+        "  updateThemeButton(override, root.dataset.theme || 'light');\n  if (typeof updateDriveflareChromeMeta === 'function') updateDriveflareChromeMeta();\n}",
+        "ui.tmpl.html syncTheme updates Driveflare chrome meta",
+    )
+
+    with open(os.path.join(patch_dir, "driveflare_studio.js"), "r", encoding="utf-8") as f:
+        df_js = f.read()
+    replace_once(
+        tmpl,
+        "/* ---------- Init ---------- */",
+        df_js + "\n/* ---------- Init ---------- */",
+        "ui.tmpl.html inject driveflare_studio.js",
+    )
+    replace_once(
+        tmpl,
+        "  loadAll(false);\n  setInterval(() => loadAll(true), 3500);\n}",
+        "  initDriveflareAppearance();\n  loadAll(false);\n  setInterval(() => loadAll(true), 3500);\n}",
+        "ui.tmpl.html wire initDriveflareAppearance() in init()",
+    )
+
+    # 6. Update build_studio.mjs, copy id.json, and add pool + appearance keys to en/vi/zh
+    build_mjs = os.path.join(root, "scripts/build_studio.mjs")
+    replace_once(
+        build_mjs,
+        "const OTHER_LOCALES = ['vi', 'zh'];",
+        "const OTHER_LOCALES = ['id', 'vi', 'zh'];",
+        "scripts/build_studio.mjs include id locale",
+    )
+    shutil.copy2(
+        os.path.join(patch_dir, "id.json"),
+        os.path.join(root, "plugin/sidecars/byom_studio/src/id.json"),
+    )
+    print("OK: copied Bahasa Indonesia locale id.json")
+
     locales = {
         "en.json": {
+            "appearance.accent": "Accent color",
+            "appearance.language": "Language",
+            "appearance.theme": "Theme",
+            "appearance.theme_auto": "System",
+            "appearance.theme_dark": "Dark",
+            "appearance.theme_light": "Light",
+            "appearance.title": "Appearance & Language",
             "routing.provider_pool_label": "API provider multi-account pool",
             "routing.provider_pool_off": "Off (standard)",
             "routing.provider_pool_fill_first": "Fill first (same-model failover)",
@@ -302,6 +495,13 @@ def patch_studio_ui(root: str) -> None:
             "routing.provider_pool_desc": "Automatically pools enabled API-key providers sharing the same endpoint and model ID (including hidden secondary accounts) for sticky rotation and same-model 429 failover.",
         },
         "vi.json": {
+            "appearance.accent": "Màu nhấn",
+            "appearance.language": "Ngôn ngữ",
+            "appearance.theme": "Giao diện",
+            "appearance.theme_auto": "Hệ thống",
+            "appearance.theme_dark": "Tối",
+            "appearance.theme_light": "Sáng",
+            "appearance.title": "Giao diện & Ngôn ngữ",
             "routing.provider_pool_label": "Nhóm nhiều tài khoản API",
             "routing.provider_pool_off": "Tắt (mặc định)",
             "routing.provider_pool_fill_first": "Dùng hết từng tài khoản (dự phòng cùng model)",
@@ -311,6 +511,13 @@ def patch_studio_ui(root: str) -> None:
             "routing.provider_pool_desc": "Tự động gộp các nhà cung cấp API key có cùng endpoint và model ID (gồm cả tài khoản phụ đang ẩn) để xoay vòng và tự động chuyển dự phòng cùng model khi gặp 429.",
         },
         "zh.json": {
+            "appearance.accent": "强调色",
+            "appearance.language": "语言",
+            "appearance.theme": "主题",
+            "appearance.theme_auto": "跟随系统",
+            "appearance.theme_dark": "深色",
+            "appearance.theme_light": "浅色",
+            "appearance.title": "外观与语言",
             "routing.provider_pool_label": "API 多账号轮询池",
             "routing.provider_pool_off": "关闭（标准模式）",
             "routing.provider_pool_fill_first": "优先用满（同模型故障转移）",
@@ -333,6 +540,202 @@ def patch_studio_ui(root: str) -> None:
             f.write("\n")
         print(f"OK: updated locale {fname} (+{len(additions)} keys)")
 
+    # 7. Align studio_i18n_test.go with Indonesian default, icon tab labels, and 4 locales (id/en/vi/zh)
+    i18n_test = os.path.join(root, "internal/server/studio_i18n_test.go")
+    replace_once(
+        i18n_test,
+        "const langEnBtn = makeEl('', { dataset: { lang: 'en' } });\nconst langViBtn = makeEl('', { dataset: { lang: 'vi' } });\nconst langZhBtn = makeEl('', { dataset: { lang: 'zh' } });\nconst langToggle = ensure('lang-toggle');\nlangToggle.querySelectorAll = () => [langEnBtn, langViBtn, langZhBtn];",
+        "const langIdBtn = makeEl('', { dataset: { lang: 'id' } });\nconst langEnBtn = makeEl('', { dataset: { lang: 'en' } });\nconst langViBtn = makeEl('', { dataset: { lang: 'vi' } });\nconst langZhBtn = makeEl('', { dataset: { lang: 'zh' } });\nconst langToggle = ensure('lang-toggle');\nlangToggle.querySelectorAll = () => [langIdBtn, langEnBtn, langViBtn, langZhBtn];",
+        "studio_i18n_test.go add langIdBtn mock",
+    )
+    replace_once(
+        i18n_test,
+        "    if (s === '#lang-toggle .seg-btn') return [langEnBtn, langViBtn];",
+        "    if (s === '#lang-toggle .seg-btn') return [langIdBtn, langEnBtn, langViBtn, langZhBtn];",
+        "studio_i18n_test.go querySelectorAll #lang-toggle",
+    )
+    replace_once(
+        i18n_test,
+        "// 1. Default must be 'en' even when navigator.language is 'vi-VN' and localStorage is empty.\nassert.strictEqual(state.lang, 'en');\nassert.strictEqual(localStorage.getItem('byom_studio_lang'), null);",
+        "// 1. Default must be 'id' (Bahasa Indonesia) even when navigator.language is 'vi-VN' and localStorage is empty.\nassert.strictEqual(state.lang, 'id');\nassert.strictEqual(localStorage.getItem('byom_studio_lang'), null);\napplyI18n();\nassert.strictEqual(doc.documentElement.lang, 'id');\nassert.strictEqual(byId['tabbtn-usage-label'].textContent, 'Pemakaian');",
+        "studio_i18n_test.go assert default id locale",
+    )
+    replace_once(
+        i18n_test,
+        "assert.strictEqual(byId['tabbtn-usage'].textContent, 'Thống kê');",
+        "assert.strictEqual(byId['tabbtn-usage-label'].textContent, 'Thống kê');",
+        "studio_i18n_test.go check tabbtn-usage-label VI",
+    )
+    replace_once(
+        i18n_test,
+        "assert.strictEqual(byId['tabbtn-usage'].textContent, 'Usage');",
+        "assert.strictEqual(byId['tabbtn-usage-label'].textContent, 'Usage');",
+        "studio_i18n_test.go check tabbtn-usage-label EN",
+    )
+    replace_once(
+        i18n_test,
+        "  for (const lang of ['en', 'vi', 'zh']) {",
+        "  for (const lang of ['id', 'en', 'vi', 'zh']) {",
+        "studio_i18n_test.go verify placeholder interpolation across all 4 locales",
+    )
+
+    # 8. 9Router-style Usage Dashboard (1:1 with Driveflare mockup, zero legacy KPI duplication)
+    insights_html = """      <div id="df-insights">
+        <div class="df-usage-tabs" id="df-usage-tabs" role="tablist">
+          <button type="button" class="df-usage-tab active" data-df-view="overview" aria-pressed="true" data-i18n="insight.tab_overview">Ringkasan</button>
+          <button type="button" class="df-usage-tab" data-df-view="logs" aria-pressed="false"><span data-i18n="insight.tab_logs">Log Request</span> <span class="mono" id="df-log-cnt"></span></button>
+        </div>
+        <div id="df-usage-overview">
+          <div class="df-period-row" id="df-period-row" role="group">
+            <button type="button" class="df-chip" data-df-period="24h" data-i18n="insight.period_24h">24 Jam</button>
+            <button type="button" class="df-chip" data-df-period="7d" data-i18n="insight.period_7d">7 Hari</button>
+            <button type="button" class="df-chip" data-df-period="14d" data-i18n="insight.period_14d">14 Hari</button>
+            <button type="button" class="df-chip active" data-df-period="all" data-i18n="insight.period_all">Semua</button>
+          </div>
+          <div class="df-kpi-grid">
+            <div class="df-tile"><div class="df-tile-lbl" data-i18n="usage.kpi_requests">Request</div><div class="df-tile-val" id="df-kpi-req">—</div><div class="df-tile-sub" id="df-kpi-err">—</div></div>
+            <div class="df-tile"><div class="df-tile-lbl" data-i18n="insight.tok_in">Token masuk</div><div class="df-tile-val pri" id="df-tok-in">—</div></div>
+            <div class="df-tile"><div class="df-tile-lbl" data-i18n="insight.tok_cached">Token cached</div><div class="df-tile-val ok" id="df-tok-cache">—</div><div class="df-tile-sub" id="df-tok-cache-sub"></div></div>
+            <div class="df-tile"><div class="df-tile-lbl" data-i18n="insight.tok_out">Token keluar</div><div class="df-tile-val" id="df-tok-out">—</div></div>
+            <div class="df-tile span-mob"><div><div class="df-tile-lbl" data-i18n="insight.col_cost">Est. biaya</div><div class="df-tile-val" id="df-kpi-cost">$0.00</div></div><div class="df-tile-sub" id="df-kpi-saved"></div></div>
+          </div>
+          <div class="card" id="df-topo-card">
+            <div class="ch" style="margin-bottom:0;">
+              <span class="ch-title"><span data-i18n="insight.topo_title">Topologi aliran</span> <span class="badge b-gray" id="df-topo-sse">Siaga</span></span>
+              <div class="df-topo-controls">
+                <div class="segmented" id="df-topo-mode-seg" role="group">
+                  <button type="button" class="seg-btn active" data-df-tmode="group" aria-pressed="true" data-i18n="insight.topo_mode_group">Grup</button>
+                  <button type="button" class="seg-btn" id="df-topo-mode-all" data-df-tmode="all" aria-pressed="false">Semua</button>
+                </div>
+                <button type="button" class="btn btn-sm" id="df-topo-replay" data-i18n="insight.topo_replay">Uji aliran</button>
+                <button type="button" class="icon-btn sm" id="df-topo-fs" aria-label="Layar penuh topologi" data-i18n-aria-label="insight.topo_fs_aria">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="df-topo-crumb hidden" id="df-topo-crumb">
+              <button type="button" class="btn btn-sm" id="df-topo-back" data-i18n="insight.topo_back">← Semua Grup</button>
+              <span id="df-topo-crumb-title"></span>
+            </div>
+            <div class="df-topo-stage" id="df-topo-stage">
+              <div class="empty-state hidden" id="df-topo-empty" style="position:absolute;inset:0;display:grid;place-items:center;" data-i18n="insight.topo_empty">Tambahkan provider aktif di tab Koneksi untuk melihat cabang topologi.</div>
+              <svg class="df-topo-svg" id="df-topo-svg" role="img" aria-label="Topologi aliran" data-i18n-aria-label="insight.topo_title"></svg>
+              <div class="df-topo-hint" id="df-topo-hint"></div>
+              <div class="df-topo-hud">
+                <button type="button" class="df-hud-btn" id="df-topo-zoom-out" aria-label="Zoom out">−</button>
+                <button type="button" class="df-hud-btn" id="df-topo-zoom-pct">100%</button>
+                <button type="button" class="df-hud-btn" id="df-topo-zoom-in" aria-label="Zoom in">+</button>
+                <button type="button" class="df-hud-btn" id="df-topo-fs-hud" aria-label="Layar penuh topologi" data-i18n-aria-label="insight.topo_fs_aria">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="df-route-banner">
+              <div class="df-route-main"><span class="df-route-dot" id="df-topo-bdot"></span><span class="mono" id="df-topo-btext">—</span></div>
+              <span class="mut mono" id="df-topo-bmeta">—</span>
+            </div>
+          </div>
+          <div class="card hidden" id="df-pool-card"></div>
+          <div class="df-two-col">
+            <div class="card">
+              <div class="ch">
+                <span class="ch-title" data-i18n="insight.by_provider">Per provider / akun</span>
+                <div class="segmented" role="group">
+                  <button type="button" class="seg-btn active" data-df-target="prov" data-df-mode="tokens" aria-pressed="true" data-i18n="insight.mode_tokens">Token</button>
+                  <button type="button" class="seg-btn" data-df-target="prov" data-df-mode="requests" aria-pressed="false" data-i18n="insight.mode_requests">Request</button>
+                </div>
+              </div>
+              <div id="df-prov-bars"></div>
+            </div>
+            <div class="card">
+              <div class="ch">
+                <span class="ch-title" data-i18n="insight.top_models">Model teratas</span>
+                <div class="segmented" role="group">
+                  <button type="button" class="seg-btn active" data-df-target="model" data-df-mode="tokens" aria-pressed="true" data-i18n="insight.mode_tokens">Token</button>
+                  <button type="button" class="seg-btn" data-df-target="model" data-df-mode="requests" aria-pressed="false" data-i18n="insight.mode_requests">Request</button>
+                </div>
+              </div>
+              <div id="df-model-bars"></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="ch">
+              <span class="ch-title" data-i18n="insight.table_title">Rincian per model</span>
+              <div class="segmented" role="group">
+                <button type="button" class="seg-btn active" data-df-target="table" data-df-mode="tokens" aria-pressed="true" data-i18n="insight.mode_tokens">Token</button>
+                <button type="button" class="seg-btn" data-df-target="table" data-df-mode="cost" aria-pressed="false" data-i18n="insight.mode_cost">Biaya</button>
+              </div>
+            </div>
+            <div class="df-tbl-wrap">
+              <table class="df-tbl">
+                <thead><tr id="df-tbl-head"></tr></thead>
+                <tbody id="df-tbl-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div id="df-usage-logs" class="hidden">
+          <label class="search" style="margin-bottom:10px;">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3.25 3.25"/></svg>
+            <input type="search" id="df-log-search" placeholder="Filter model, akun, atau status…" data-i18n-placeholder="insight.log_search_ph" autocomplete="off" />
+          </label>
+          <div class="df-period-row" id="df-log-chips" role="group">
+            <button type="button" class="df-chip active" data-df-logf="all" data-i18n="insight.log_all">Semua</button>
+            <button type="button" class="df-chip" data-df-logf="pool" data-i18n="insight.log_pool">Pool</button>
+            <button type="button" class="df-chip" data-df-logf="cached" data-i18n="insight.log_cached">Cached</button>
+            <button type="button" class="df-chip" data-df-logf="err" data-i18n="insight.log_err">Error</button>
+          </div>
+          <div class="card" style="padding:8px 10px;" id="df-usage-logs-list"></div>
+        </div>
+      </div>
+
+"""
+    usage_anchor = """      <div class="usage-section-head">
+        <span class="usage-section-title" data-i18n="usage.providers_heading">"""
+    replace_once(tmpl, usage_anchor, insights_html + usage_anchor, "ui.tmpl.html add usage insights block")
+    replace_once(
+        tmpl,
+        "  renderProviderUsageCards();\n  renderChart(state.chartRange",
+        "  renderDfUsageInsights();\n  renderProviderUsageCards();\n  renderChart(state.chartRange",
+        "ui.tmpl.html renderUsage calls renderDfUsageInsights",
+    )
+    with open(os.path.join(patch_dir, "driveflare_usage.js"), "r", encoding="utf-8") as f:
+        usage_js = f.read()
+    replace_once(
+        tmpl,
+        "/* ---------- Init ---------- */",
+        usage_js + "\n/* ---------- Init ---------- */",
+        "ui.tmpl.html inject driveflare_usage.js",
+    )
+    replace_once(
+        tmpl,
+        "  initDriveflareAppearance();\n",
+        "  initDriveflareAppearance();\n  initDfUsageInsights();\n",
+        "ui.tmpl.html wire initDfUsageInsights()",
+    )
+    with open(os.path.join(patch_dir, "driveflare_usage.css"), "r", encoding="utf-8") as f:
+        usage_css = f.read()
+    replace_once(
+        tmpl,
+        "\n</style>\n</head>",
+        "\n" + usage_css + "\n</style>\n</head>",
+        "ui.tmpl.html inject driveflare_usage.css",
+    )
+    with open(os.path.join(patch_dir, "driveflare_usage_locales.json"), "r", encoding="utf-8") as f:
+        usage_locales = json.load(f)
+    for code, additions in usage_locales.items():
+        lp = os.path.join(root, "plugin/sidecars/byom_studio/src", code + ".json")
+        with open(lp, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        for k, v in additions.items():
+            if k in data:
+                raise RuntimeError(f"Duplicate locale key {k} in {code}.json")
+            data[k] = v
+        with open(lp, "w", encoding="utf-8") as f:
+            json.dump(dict(sorted(data.items())), f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        print(f"OK: usage insights locale {code}.json (+{len(additions)} keys)")
+
 
 def main() -> None:
     if len(sys.argv) != 3:
@@ -345,14 +748,16 @@ def main() -> None:
     shutil.copy2(os.path.join(patch_dir, "provider_pool.go"), os.path.join(repo_dir, "internal/router/provider_pool.go"))
     shutil.copy2(os.path.join(patch_dir, "provider_pool_test.go"), os.path.join(repo_dir, "internal/router/provider_pool_test.go"))
     shutil.copy2(os.path.join(patch_dir, "studio_nav_test.go"), os.path.join(repo_dir, "internal/server/studio_nav_test.go"))
-    print("OK: copied Go files (android_dns_fix.go, provider_pool.go, provider_pool_test.go, studio_nav_test.go)")
+    shutil.copy2(os.path.join(patch_dir, "inflight_broker.go"), os.path.join(repo_dir, "internal/server/inflight_broker.go"))
+    shutil.copy2(os.path.join(patch_dir, "inflight_broker_test.go"), os.path.join(repo_dir, "internal/server/inflight_broker_test.go"))
+    print("OK: copied Go files (android_dns_fix.go, provider_pool.go, provider_pool_test.go, studio_nav_test.go, inflight_broker.go, inflight_broker_test.go)")
 
     patch_types(repo_dir)
     patch_validate(repo_dir)
     patch_breaker(repo_dir)
     patch_router(repo_dir)
     patch_server_studio_nav(repo_dir)
-    patch_studio_ui(repo_dir)
+    patch_studio_ui(repo_dir, patch_dir)
     print("ALL BYOM PATCHES APPLIED CLEANLY")
 
 
