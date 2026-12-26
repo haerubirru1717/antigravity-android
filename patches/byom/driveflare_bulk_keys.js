@@ -375,23 +375,23 @@ function dfBuildBulkModels(modelIdsText, sourceModels, apiType, hideFlag) {
 
   return ids.map((mid) => {
     const donor = donorById.get(mid);
-    const base = donor ? JSON.parse(JSON.stringify(donor)) : {
-      id: mid,
-      name: mid,
-      inputs: ['text'],
-      reasoning: isReasoningApi,
-      contextWindow: 200000,
-      maxTokens: 32768,
-      defaultMaxOut: 16384,
-      supportsTools: true,
-      thinking: {
-        mode: isReasoningApi ? 'anthropic-adaptive' : 'off',
-        efforts: ['low', 'medium', 'high'],
-        defaultLevel: 'high',
-      },
-    };
+    const modelReasoning = donor && donor.reasoning !== undefined ? donor.reasoning !== false : isReasoningApi;
+    const base = donor ? JSON.parse(JSON.stringify(donor)) : {};
     base.id = mid;
     base.name = base.name || mid;
+    base.inputs = (base.inputs && base.inputs.length) ? base.inputs : ['text'];
+    base.reasoning = modelReasoning;
+    base.contextWindow = base.contextWindow || 200000;
+    base.maxTokens = base.maxTokens || 32768;
+    base.defaultMaxOut = base.defaultMaxOut || 16384;
+    base.supportsTools = base.supportsTools !== false;
+    if (!base.thinking) {
+      base.thinking = {
+        mode: modelReasoning ? 'anthropic-adaptive' : 'off',
+        efforts: (donor && donor.reasoningEfforts && donor.reasoningEfforts.length) ? donor.reasoningEfforts : ['low', 'medium', 'high'],
+        defaultLevel: (donor && donor.defaultEffort) || 'high',
+      };
+    }
     base.alias = typeof uniqueAlias === 'function' ? uniqueAlias(base.alias || mid, '', aliases) : mid;
     base.enabled = true;
     if (hideFlag) base.hidden = true;

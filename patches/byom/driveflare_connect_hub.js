@@ -76,6 +76,7 @@ const dfHub = {
   pickerModels: [],
   pickerFilter: '',
   testResults: {},     // providerId -> { ok, ms, status, error }
+  testingPids: new Set(),
   testingCat: '',
 };
 
@@ -288,6 +289,36 @@ function dfHubUniqueGroupModels(g) {
   return [...map.values()];
 }
 
+function dfHubBuildModel(dm, p, aliasSet, hideFlag) {
+  const mid = dm.id;
+  const isGeminiModel = String(p.baseUrl || '').toLowerCase().includes('generativelanguage.googleapis.com') && String(mid || '').toLowerCase().includes('gemini');
+  const isReasoningApi = p.api === 'anthropic-messages' || p.api === 'openai-responses' || p.api === 'kiro' || isGeminiModel;
+  const modelReasoning = dm.reasoning !== undefined ? dm.reasoning !== false : isReasoningApi;
+  const efforts = (dm.reasoningEfforts && dm.reasoningEfforts.length)
+    ? dm.reasoningEfforts
+    : ((dm.thinking && Array.isArray(dm.thinking.efforts) && dm.thinking.efforts.length) ? dm.thinking.efforts : ['low', 'medium', 'high']);
+  const out = {
+    id: mid,
+    alias: typeof uniqueAlias === 'function' ? uniqueAlias(dm.alias || mid, p.id || '', aliasSet) : mid,
+    name: dm.name || mid,
+    enabled: true,
+    inputs: (dm.inputs && dm.inputs.length) ? dm.inputs.slice() : ['text'],
+    reasoning: modelReasoning,
+    thinking: dm.thinking ? JSON.parse(JSON.stringify(dm.thinking)) : {
+      mode: modelReasoning ? 'anthropic-adaptive' : 'off',
+      efforts: efforts.slice(),
+      defaultLevel: dm.defaultEffort || 'high',
+    },
+    contextWindow: dm.contextWindow || (isGeminiModel ? 1000000 : 128000),
+    maxTokens: dm.maxTokens || 32768,
+    defaultMaxOut: dm.defaultMaxOut || 16384,
+    supportsTools: dm.supportsTools !== false,
+    ...(dm.pricing ? { pricing: { ...dm.pricing } } : {}),
+  };
+  if (hideFlag) out.hidden = true;
+  return out;
+}
+
 function dfHubToggleGroupModel(g, modelObj) {
   const mid = modelObj.id;
   const existsInAny = g.providers.some((p) => (p.models || []).some((m) => m.id === mid));
@@ -296,12 +327,8 @@ function dfHubToggleGroupModel(g, modelObj) {
     if (existsInAny) {
       p.models = p.models.filter((m) => m.id !== mid);
     } else if (!p.models.some((m) => m.id === mid)) {
-      const clone = JSON.parse(JSON.stringify(modelObj));
-      clone.enabled = true;
-      clone.alias = typeof uniqueAlias === 'function' ? uniqueAlias(clone.alias || mid, p.id, new Set(p.models.map((x) => x.alias))) : mid;
-      if (idx > 0) clone.hidden = true;
-      else delete clone.hidden;
-      p.models.push(clone);
+      const aliasSet = new Set(p.models.map((x) => x.alias));
+      p.models.push(dfHubBuildModel(modelObj, p, aliasSet, idx > 0));
     }
   });
   markDirty(true);
@@ -310,39 +337,97 @@ function dfHubToggleGroupModel(g, modelObj) {
   renderDfConnectHub();
 }
 
-async function dfHubTestProvider(p) {
+function dfHubPickerChipsHtml(g) {
+  const selectedIds = new Set(dfHubUniqueGroupModels(g).map((m) => m.id));
+  const pq = String(dfHub.pickerFilter || '').trim().toLowerCase();
+  const pickerList = (dfHub.pickerModels || [])
+    .filter((m) => !pq || String(m.id || '').toLowerCase().includes(pq))
+    .slice()
+    .sort((a, b) => (selectedIds.has(a.id) ? 0 : 1) - (selectedIds.has(b.id) ? 0 : 1));
+  if (!pickerList.length) {
+    return '<div class="mut" style="padding:4px 2px;">' + esc(t('bulk.picker_empty')) + '</div>';
+  }
+  return pickerList.map((m) => {
+    const on = selectedIds.has(m.id);
+    const ctx = dfBulkFmtCtx(m.contextWindow);
+    return '<button type="button" class="df-bulk-mchip' + (on ? ' selected' : '') + '" data-hub-pickm="' + esc(m.id) + '">' +
+      '<span>' + (on ? '✓ ' : '+ ') + esc(m.id) + '</span>' + (ctx ? '<span class="mctx">' + esc(ctx) + '</span>' : '') +
+    '</button>';
+  }).join('');
+}
+
+async function dfHubTestProvider(p, groupModelId) {
+  const mid = (p.models || []).find((m) => m.enabled)?.id
+    || (p.models || [])[0]?.id
+    || groupModelId
+    || '';
+  const basePayload = {
+    providerId: p.id,
+    baseUrl: p.baseUrl,
+    api: p.api,
+    auth: p.auth,
+    apiKey: p.apiKey || '',
+    accountId: p.accountId || '',
+    customHeaders: p.customHeaders || {},
+  };
+  const t0 = Date.now();
+  dfHub.testingPids.add(p.id);
   try {
-    const res = await api('/api/test', 'POST', {
-      providerId: p.id,
-      baseUrl: p.baseUrl,
-      api: p.api,
-      auth: p.auth,
-      apiKey: p.apiKey || '',
-      accountId: p.accountId || '',
-      customHeaders: p.customHeaders || {},
-    });
-    dfHub.testResults[p.id] = { ok: !!res.ok, ms: Number(res.latencyMs || 0), error: res.error || '' };
-    return !!res.ok;
+    if (mid) {
+      const res = await api('/api/test', 'POST', { ...basePayload, modelId: mid });
+      const ms = Number(res.latencyMs || (Date.now() - t0));
+      if (p.id) {
+        state.modelTest[p.id + '::' + (res.modelId || mid)] = {
+          ok: !!res.ok,
+          ms,
+          err: res.error || '',
+        };
+      }
+      dfHub.testResults[p.id] = { ok: !!res.ok, ms, error: res.error || '' };
+      return !!res.ok;
+    }
+    // No models configured yet: verify API key authentication & reachability via /api/models
+    const res = await api('/api/models', 'POST', basePayload);
+    const ms = Math.max(1, Date.now() - t0);
+    const ok = !!res.ok && Array.isArray(res.models);
+    dfHub.testResults[p.id] = {
+      ok,
+      ms,
+      error: ok ? '' : (res.error || t('provider.discovery_failed')),
+    };
+    return ok;
   } catch (err) {
     dfHub.testResults[p.id] = { ok: false, ms: 0, error: err.message || 'error' };
     return false;
+  } finally {
+    dfHub.testingPids.delete(p.id);
   }
 }
 
 async function dfHubRunTestAll(cat) {
   const groups = dfHubBuildGroups().filter((g) => g.cat === cat && g.providers.length > 0);
-  const targets = groups.flatMap((g) => g.providers).filter((p) => p.enabled);
-  if (!targets.length) {
+  const jobs = [];
+  for (const g of groups) {
+    const gMid = dfHubUniqueGroupModels(g)[0]?.id || '';
+    for (const p of g.providers) {
+      if (p.enabled) jobs.push({ p, gMid });
+    }
+  }
+  if (!jobs.length) {
     toast(t('hub.test_all_none'), 'err');
     return;
   }
   dfHub.testingCat = cat;
   renderDfConnectHub();
-  let ok = 0, errs = 0;
-  for (const p of targets) {
-    const pass = await dfHubTestProvider(p);
-    if (pass) ok++; else errs++;
-  }
+  let ok = 0, errs = 0, cursor = 0;
+  const worker = async () => {
+    while (cursor < jobs.length) {
+      const job = jobs[cursor++];
+      const pass = await dfHubTestProvider(job.p, job.gMid);
+      if (pass) ok++; else errs++;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, () => worker()));
   dfHub.testingCat = '';
   renderDfConnectHub();
   toast(t('hub.test_all_done', { count: ok, errs }), errs ? 'err' : 'ok');
@@ -489,18 +574,13 @@ function renderDfConnectHub(isBackgroundPoll) {
   }
 
   const groupModels = dfHubUniqueGroupModels(g);
-  const selectedIds = new Set(groupModels.map((m) => m.id));
-  const pq = String(dfHub.pickerFilter || '').trim().toLowerCase();
-  const pickerList = (dfHub.pickerModels || [])
-    .filter((m) => !pq || String(m.id || '').toLowerCase().includes(pq))
-    .slice()
-    .sort((a, b) => (selectedIds.has(a.id) ? 0 : 1) - (selectedIds.has(b.id) ? 0 : 1));
 
   const acctsHtml = g.providers.length
     ? g.providers.map((p, idx) => {
         const cleanLabel = dfHubCleanAcctLabel(p.name, g.name, p.id);
         const isHidden = (p.models || []).length > 0 && (p.models || []).every((m) => m.hidden);
         const tr = dfHub.testResults[p.id];
+        const testing = dfHub.testingPids.has(p.id);
         const editing = dfHub.editingPid === p.id;
         return '<div class="df-acct-row">' +
           '<div class="df-acct-top">' +
@@ -520,7 +600,7 @@ function renderDfConnectHub(isBackgroundPoll) {
             '<button type="button" class="df-m3sw' + (p.enabled ? ' on' : '') + '" data-hub-asw="' + esc(p.id) + '" aria-pressed="' + (p.enabled ? 'true' : 'false') + '"></button>' +
           '</div>' +
           '<div class="df-acct-actions">' +
-            '<button type="button" class="ghost-btn sm" data-hub-atest="' + esc(p.id) + '">' + esc(t('common.test')) + '</button>' +
+            '<button type="button" class="ghost-btn sm" data-hub-atest="' + esc(p.id) + '"' + (testing ? ' disabled' : '') + '>' + esc(testing ? t('hub.testing_one') : t('common.test')) + '</button>' +
             '<button type="button" class="ghost-btn sm" data-hub-aedit="' + esc(p.id) + '">' + esc(editing ? t('hub.edit_done') : t('hub.edit_btn')) + '</button>' +
             '<button type="button" class="ghost-btn sm danger" data-hub-adel="' + esc(p.id) + '">' + esc(t('common.delete')) + '</button>' +
           '</div>' +
@@ -580,14 +660,8 @@ function renderDfConnectHub(isBackgroundPoll) {
           '<div class="df-bulk-picker-bar">' +
             '<input type="search" id="df-hub-mfilter" value="' + esc(dfHub.pickerFilter) + '" placeholder="' + esc(t('bulk.picker_search_ph')) + '" autocomplete="off" />' +
           '</div>' +
-          '<div class="df-bulk-picker-list">' +
-            pickerList.map((m) => {
-              const on = selectedIds.has(m.id);
-              const ctx = dfBulkFmtCtx(m.contextWindow);
-              return '<button type="button" class="df-bulk-mchip' + (on ? ' selected' : '') + '" data-hub-pickm="' + esc(m.id) + '">' +
-                '<span>' + (on ? '✓ ' : '+ ') + esc(m.id) + '</span>' + (ctx ? '<span class="mctx">' + esc(ctx) + '</span>' : '') +
-              '</button>';
-            }).join('') +
+          '<div class="df-bulk-picker-list" id="df-hub-picker-list">' +
+            dfHubPickerChipsHtml(g) +
           '</div>' +
         '</div>'
       ) : '') +
@@ -765,11 +839,17 @@ function initDfConnectHub() {
       const pid = atest.getAttribute('data-hub-atest');
       const p = (state.config?.providers || []).find((x) => x.id === pid);
       if (p) {
+        const g = dfHubBuildGroups().find((x) => x.id === dfHub.activeGroupId);
+        const gMid = g ? (dfHubUniqueGroupModels(g)[0]?.id || '') : '';
+        const cleanLabel = dfHubCleanAcctLabel(p.name, g?.name || '', p.id);
         atest.disabled = true;
         atest.textContent = t('hub.testing_one');
-        const ok = await dfHubTestProvider(p);
+        const ok = await dfHubTestProvider(p, gMid);
         renderDfConnectHub();
-        toast(ok ? (p.name + ': OK') : (p.name + ': ' + (dfHub.testResults[p.id]?.error || 'Error')), ok ? 'ok' : 'err');
+        const tr = dfHub.testResults[p.id] || {};
+        toast(ok
+          ? (cleanLabel + ': OK' + (tr.ms ? ' (' + tr.ms + 'ms)' : ''))
+          : (cleanLabel + ': ' + (tr.error || 'Error')), ok ? 'ok' : 'err');
       }
       return;
     }
@@ -793,7 +873,9 @@ function initDfConnectHub() {
     if (!tgt) return;
     if (tgt.id === 'df-hub-mfilter') {
       dfHub.pickerFilter = tgt.value || '';
-      renderDfConnectHub();
+      const g = dfHubBuildGroups().find((x) => x.id === dfHub.activeGroupId);
+      const pl = $('#df-hub-picker-list');
+      if (g && pl) pl.innerHTML = dfHubPickerChipsHtml(g);
       return;
     }
     const ename = tgt.getAttribute?.('data-hub-ename');
