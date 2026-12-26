@@ -744,6 +744,132 @@ def patch_studio_ui(root: str, patch_dir: str) -> None:
             f.write("\n")
         print(f"OK: usage insights locale {code}.json (+{len(additions)} keys)")
 
+    # 9. 9Router-style Bulk API Key Adder (Single | Bulk Add modal + card quick button)
+    replace_once(
+        tmpl,
+        '          <button type="button" class="btn btn-primary btn-sm" id="btn-add-provider" data-i18n="provider.add_btn">Add provider</button>',
+        '          <button type="button" class="btn btn-primary btn-sm" id="btn-add-provider" data-i18n="provider.add_btn">Add provider</button>\n'
+        '          <button type="button" class="btn btn-sm" id="btn-bulk-add" data-i18n="bulk.open_btn">+ Tambah Massal</button>',
+        "ui.tmpl.html add + Bulk keys button in Connect tab",
+    )
+    replace_once(
+        tmpl,
+        """          '<button type="button" class="btn btn-sm p-toggle">' + esc(settingsOpen ? t('common.close') : t('common.settings')) + '</button>' +""",
+        """          (!isOAuth && p.api !== 'kiro' ? '<button type="button" class="btn btn-sm p-bulk" aria-label="' + esc(t('bulk.card_aria', { name: p.name || p.id })) + '">' + esc(t('bulk.card_btn')) + '</button>' : '') +\n          '<button type="button" class="btn btn-sm p-toggle">' + esc(settingsOpen ? t('common.close') : t('common.settings')) + '</button>' +""",
+        "ui.tmpl.html add + Bulk button on API provider cards",
+    )
+    bulk_modal_html = """  <div class="df-bulk-scrim" id="df-bulk-scrim" hidden></div>
+  <div class="df-bulk-modal" id="df-bulk-modal" role="dialog" aria-modal="true" aria-labelledby="df-bulk-title" hidden>
+    <div class="df-bulk-head">
+      <div class="df-bulk-title" id="df-bulk-title" data-i18n="bulk.title">Tambah API Key Massal</div>
+      <button type="button" class="icon-btn sm" id="df-bulk-close" aria-label="Tutup jendela tambah massal" data-i18n-aria-label="bulk.close_aria">×</button>
+    </div>
+    <div class="df-bulk-mode" id="df-bulk-mode" role="group">
+      <button type="button" class="df-bulk-mode-btn" data-df-bmode="single" aria-pressed="false" data-i18n="bulk.mode_single">Satu Key</button>
+      <button type="button" class="df-bulk-mode-btn active" data-df-bmode="bulk" aria-pressed="true" data-i18n="bulk.mode_bulk">Tambah Massal</button>
+    </div>
+    <div class="grid-2">
+      <div class="field">
+        <label for="df-bulk-preset" data-i18n="bulk.preset_label">Provider / Preset</label>
+        <select id="df-bulk-preset"></select>
+      </div>
+      <div class="field">
+        <label for="df-bulk-api" data-i18n="bulk.api_label">Format API</label>
+        <select id="df-bulk-api">
+          <option value="openai-compatible">openai-compatible</option>
+          <option value="openai-responses">openai-responses</option>
+          <option value="anthropic-messages">anthropic-messages</option>
+        </select>
+      </div>
+      <div class="field span-2">
+        <label for="df-bulk-url" data-i18n="bulk.url_label">Base URL</label>
+        <input type="text" id="df-bulk-url" placeholder="https://api.mistral.ai/v1" autocomplete="off" />
+      </div>
+    </div>
+    <div id="df-bulk-single-pane" class="hidden">
+      <div class="grid-2">
+        <div class="field span-2">
+          <label for="df-bulk-single-name" data-i18n="bulk.single_name_label">Nama tampilan (opsional)</label>
+          <input type="text" id="df-bulk-single-name" placeholder="cth. Mistral | akun1@gmail.com" data-i18n-placeholder="bulk.single_name_ph" autocomplete="off" />
+        </div>
+        <div class="field span-2">
+          <label for="df-bulk-single-key" data-i18n="bulk.single_key_label">API Key</label>
+          <input type="password" id="df-bulk-single-key" placeholder="Tempel API key di sini…" data-i18n-placeholder="bulk.single_key_ph" autocomplete="off" />
+        </div>
+      </div>
+    </div>
+    <div id="df-bulk-multi-pane">
+      <div class="df-bulk-hint" style="margin-bottom:8px;">
+        <span data-i18n="bulk.hint_prefix">Satu key per baris. Format:</span>
+        <code>name|apiKey</code>
+        <span data-i18n="bulk.hint_or">atau cukup</span>
+        <code>apiKey</code>
+        <span data-i18n="bulk.hint_suffix">(nama otomatis berurutan).</span>
+      </div>
+      <textarea class="df-bulk-textarea" id="df-bulk-text" rows="5" spellcheck="false" autocomplete="off" placeholder="akun1@gmail.com|sk-key1&#10;akun2@gmail.com|sk-key2&#10;sk-key-saja-otomatis" data-i18n-placeholder="bulk.textarea_ph"></textarea>
+    </div>
+    <div class="df-bulk-meta">
+      <span class="badge b-gray" id="df-bulk-count" data-i18n="bulk.count_zero">Belum ada key</span>
+    </div>
+    <div class="df-bulk-box">
+      <div class="field" style="margin:0;">
+        <label for="df-bulk-models" data-i18n="bulk.models_label">Model awal (opsional, pisah koma)</label>
+        <input type="text" id="df-bulk-models" placeholder="cth. mistral-large-4, deepseek-v4-1-flash-1017, zai-glm-5-4" data-i18n-placeholder="bulk.models_ph" autocomplete="off" />
+      </div>
+      <label class="df-bulk-check">
+        <input type="checkbox" id="df-bulk-hide-secondary" checked />
+        <span data-i18n="bulk.hide_secondary">Sembunyikan akun cadangan (hidden) untuk Pool agar daftar model tidak duplikat</span>
+      </label>
+    </div>
+    <div class="df-bulk-foot">
+      <button type="button" class="btn btn-primary" id="df-bulk-submit" disabled data-i18n="bulk.submit">Tambah Semua Key</button>
+      <button type="button" class="btn df-bulk-cancel" id="df-bulk-cancel" data-i18n="common.cancel">Batal</button>
+    </div>
+  </div>
+"""
+    replace_once(
+        tmpl,
+        '<div class="confirm-backdrop" id="confirm-backdrop" hidden>',
+        bulk_modal_html + '<div class="confirm-backdrop" id="confirm-backdrop" hidden>',
+        "ui.tmpl.html add Bulk API Keys modal",
+    )
+    with open(os.path.join(patch_dir, "driveflare_bulk_keys.css"), "r", encoding="utf-8") as f:
+        bulk_css = f.read()
+    replace_once(
+        tmpl,
+        "\n</style>\n</head>",
+        "\n" + bulk_css + "\n</style>\n</head>",
+        "ui.tmpl.html inject driveflare_bulk_keys.css",
+    )
+    with open(os.path.join(patch_dir, "driveflare_bulk_keys.js"), "r", encoding="utf-8") as f:
+        bulk_js = f.read()
+    replace_once(
+        tmpl,
+        "/* ---------- Init ---------- */",
+        bulk_js + "\n/* ---------- Init ---------- */",
+        "ui.tmpl.html inject driveflare_bulk_keys.js",
+    )
+    replace_once(
+        tmpl,
+        "  initDfUsageInsights();\n",
+        "  initDfUsageInsights();\n  initDfBulkKeys();\n",
+        "ui.tmpl.html wire initDfBulkKeys()",
+    )
+    with open(os.path.join(patch_dir, "driveflare_bulk_locales.json"), "r", encoding="utf-8") as f:
+        bulk_locales = json.load(f)
+    for code, additions in bulk_locales.items():
+        lp = os.path.join(root, "plugin/sidecars/byom_studio/src", code + ".json")
+        with open(lp, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        for k, v in additions.items():
+            if k in data:
+                raise RuntimeError(f"Duplicate locale key {k} in {code}.json")
+            data[k] = v
+        with open(lp, "w", encoding="utf-8") as f:
+            json.dump(dict(sorted(data.items())), f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        print(f"OK: bulk keys locale {code}.json (+{len(additions)} keys)")
+
 
 def main() -> None:
     if len(sys.argv) != 3:

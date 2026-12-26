@@ -1,0 +1,399 @@
+/* ---------- Driveflare 9Router-Style Bulk API Key Adder ---------- */
+const dfBulk = {
+  mode: 'bulk', // 'single' | 'bulk'
+  sourceProviderId: '',
+  sourceModels: null,
+};
+
+function dfNormalizeBaseUrl(url) {
+  return String(url || '').trim().replace(/\/+$/, '').toLowerCase();
+}
+
+function dfBulkPresetMap() {
+  const map = {};
+  if (state.presets && typeof state.presets === 'object') {
+    for (const [k, v] of Object.entries(state.presets)) {
+      if (!v || v.auth === 'chatgpt-oauth' || v.api === 'kiro') continue;
+      map[k] = v;
+    }
+  }
+  if (!map.mistral) {
+    map.mistral = { id: 'mistral', name: 'Mistral', api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.mistral.ai/v1', defaultModels: [] };
+  }
+  if (!map.openai) {
+    map.openai = { id: 'openai', name: 'OpenAI', api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.openai.com/v1', defaultModels: [] };
+  }
+  if (!map.fireworks) {
+    map.fireworks = { id: 'fireworks', name: 'Fireworks AI', api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.fireworks.ai/inference/v1', defaultModels: [] };
+  }
+  return map;
+}
+
+function dfParseBulkLines(rawText, defaultPrefix, startIndex) {
+  const lines = String(rawText || '').split(/\r?\n/);
+  const entries = [];
+  const seenKeys = new Set();
+  let dupes = 0;
+  let autoIdx = Math.max(1, Number(startIndex) || 1);
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const sep = line.lastIndexOf('|');
+    let name = '';
+    let key = '';
+    if (sep >= 0) {
+      name = line.slice(0, sep).trim();
+      key = line.slice(sep + 1).trim();
+    } else {
+      key = line;
+    }
+    if (!key) continue;
+    if (seenKeys.has(key)) {
+      dupes++;
+      continue;
+    }
+    seenKeys.add(key);
+    if (!name) {
+      name = (defaultPrefix || 'Provider') + ' #' + autoIdx;
+    }
+    autoIdx++;
+    entries.push({ name, apiKey: key });
+  }
+  return { entries, dupes };
+}
+
+function dfFindExistingSameEndpoint(baseUrl) {
+  const norm = dfNormalizeBaseUrl(baseUrl);
+  if (!norm) return [];
+  return (state.config?.providers || []).filter((p) => dfNormalizeBaseUrl(p.baseUrl) === norm);
+}
+
+function dfBulkSelectedMeta() {
+  const presets = dfBulkPresetMap();
+  const sel = $('#df-bulk-preset');
+  const kind = sel ? sel.value : 'mistral';
+  const preset = presets[kind] || null;
+  const urlInput = $('#df-bulk-url');
+  const apiSel = $('#df-bulk-api');
+  const baseUrl = (urlInput && urlInput.value.trim()) || (preset && preset.baseUrl) || '';
+  const apiType = (apiSel && apiSel.value) || (preset && preset.api) || 'openai-compatible';
+  const auth = (preset && preset.auth) || (apiType === 'anthropic-messages' ? 'apiKey' : 'bearer');
+  const baseId = (preset && preset.id) || (kind === 'custom' ? 'custom' : kind) || 'provider';
+  const baseName = (preset && preset.name) || providerHost(baseUrl) || 'Provider';
+  return { kind, preset, baseUrl, api: apiType, auth, baseId, baseName };
+}
+
+function dfBulkPopulatePresets(selectedKind) {
+  const sel = $('#df-bulk-preset');
+  if (!sel) return;
+  const presets = dfBulkPresetMap();
+  const keys = Object.keys(presets).sort((a, b) => {
+    const pri = ['mistral', 'fireworks', 'openai', 'anthropic', 'openrouter', 'deepseek', 'groq'];
+    const ia = pri.indexOf(a);
+    const ib = pri.indexOf(b);
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if (ia >= 0) return -1;
+    if (ib >= 0) return 1;
+    return String(presets[a].name || a).localeCompare(String(presets[b].name || b));
+  });
+  sel.innerHTML = keys.map((k) => {
+    const p = presets[k];
+    return '<option value="' + esc(k) + '">' + esc(p.name || k) + '</option>';
+  }).join('') + '<option value="custom">' + esc(t('bulk.preset_custom')) + '</option>';
+  if (selectedKind && (presets[selectedKind] || selectedKind === 'custom')) {
+    sel.value = selectedKind;
+  } else {
+    sel.value = keys[0] || 'custom';
+  }
+}
+
+function dfBulkApplyPresetSelection(keepModels) {
+  const presets = dfBulkPresetMap();
+  const sel = $('#df-bulk-preset');
+  const kind = sel ? sel.value : 'mistral';
+  const preset = presets[kind] || null;
+  const urlEl = $('#df-bulk-url');
+  const apiEl = $('#df-bulk-api');
+  const modelsEl = $('#df-bulk-models');
+  const titleEl = $('#df-bulk-title');
+
+  if (preset) {
+    if (urlEl) urlEl.value = preset.baseUrl || '';
+    if (apiEl) apiEl.value = preset.api || 'openai-compatible';
+  }
+  if (titleEl) {
+    titleEl.textContent = preset
+      ? t('bulk.title_named', { name: preset.name || kind })
+      : t('bulk.title');
+  }
+
+  if (!keepModels && modelsEl) {
+    const curUrl = (urlEl && urlEl.value.trim()) || (preset && preset.baseUrl) || '';
+    const same = dfFindExistingSameEndpoint(curUrl);
+    const donor = same.find((p) => (p.models || []).length > 0);
+    if (donor) {
+      dfBulk.sourceModels = donor.models;
+      modelsEl.value = donor.models.map((m) => m.id).join(', ');
+    } else if (preset && (preset.defaultModels || []).length > 0) {
+      dfBulk.sourceModels = preset.defaultModels;
+      modelsEl.value = preset.defaultModels.map((m) => m.id).join(', ');
+    } else {
+      dfBulk.sourceModels = null;
+      modelsEl.value = '';
+    }
+  }
+  dfBulkUpdateCounter();
+}
+
+function dfBulkSetMode(mode) {
+  dfBulk.mode = mode === 'single' ? 'single' : 'bulk';
+  dfAll('#df-bulk-mode .df-bulk-mode-btn').forEach((b) => {
+    const on = b.dataset.dfBmode === dfBulk.mode;
+    b.classList?.toggle?.('active', on);
+    b.setAttribute?.('aria-pressed', on ? 'true' : 'false');
+  });
+  const singleBox = $('#df-bulk-single-pane');
+  const bulkBox = $('#df-bulk-multi-pane');
+  if (singleBox) singleBox.classList?.toggle?.('hidden', dfBulk.mode !== 'single');
+  if (bulkBox) bulkBox.classList?.toggle?.('hidden', dfBulk.mode !== 'bulk');
+  dfBulkUpdateCounter();
+}
+
+function dfBulkCollectEntries() {
+  const meta = dfBulkSelectedMeta();
+  const existingSame = dfFindExistingSameEndpoint(meta.baseUrl);
+  const startIdx = existingSame.length + 1;
+  if (dfBulk.mode === 'single') {
+    const key = ($('#df-bulk-single-key')?.value || '').trim();
+    const name = ($('#df-bulk-single-name')?.value || '').trim() || (meta.baseName + ' #' + startIdx);
+    return { entries: key ? [{ name, apiKey: key }] : [], dupes: 0 };
+  }
+  return dfParseBulkLines($('#df-bulk-text')?.value || '', meta.baseName, startIdx);
+}
+
+function dfBulkUpdateCounter() {
+  const { entries, dupes } = dfBulkCollectEntries();
+  const meta = dfBulkSelectedMeta();
+  const countEl = $('#df-bulk-count');
+  if (countEl) {
+    if (!entries.length) {
+      countEl.textContent = t('bulk.count_zero');
+      countEl.className = 'badge b-gray';
+    } else {
+      countEl.textContent = dupes > 0
+        ? t('bulk.count_ready_dupes', { count: entries.length, n: dupes })
+        : t('bulk.count_ready', { count: entries.length });
+      countEl.className = 'badge b-ok';
+    }
+  }
+  const submitBtn = $('#df-bulk-submit');
+  if (submitBtn) {
+    submitBtn.disabled = entries.length === 0 || !meta.baseUrl;
+    submitBtn.textContent = entries.length > 0
+      ? t('bulk.submit_count', { count: entries.length })
+      : t('bulk.submit');
+  }
+}
+
+function dfOpenBulkModal(sourceProviderId, initialMode) {
+  if (!state.config) {
+    toast(t('provider.offline_add'), 'err');
+    return;
+  }
+  dfBulk.sourceProviderId = sourceProviderId || '';
+  dfBulk.sourceModels = null;
+
+  const presets = dfBulkPresetMap();
+  const srcProv = sourceProviderId
+    ? (state.config.providers || []).find((p) => p.id === sourceProviderId)
+    : null;
+
+  let chosenKind = 'mistral';
+  if (srcProv) {
+    const norm = dfNormalizeBaseUrl(srcProv.baseUrl);
+    const matchKey = Object.keys(presets).find((k) => dfNormalizeBaseUrl(presets[k].baseUrl) === norm);
+    chosenKind = matchKey || 'custom';
+  } else {
+    const topSel = $('#preset-select');
+    const v = topSel ? topSel.value : '';
+    if (v && presets[v]) chosenKind = v;
+    else if (presets.mistral) chosenKind = 'mistral';
+  }
+
+  dfBulkPopulatePresets(chosenKind);
+  if (srcProv) {
+    const urlEl = $('#df-bulk-url');
+    const apiEl = $('#df-bulk-api');
+    const modelsEl = $('#df-bulk-models');
+    const titleEl = $('#df-bulk-title');
+    if (urlEl) urlEl.value = srcProv.baseUrl || '';
+    if (apiEl) apiEl.value = srcProv.api || 'openai-compatible';
+    dfBulk.sourceModels = (srcProv.models || []).slice();
+    if (modelsEl) modelsEl.value = dfBulk.sourceModels.map((m) => m.id).join(', ');
+    if (titleEl) {
+      const cleanName = String(srcProv.name || srcProv.id).split('|')[0].trim() || srcProv.id;
+      titleEl.textContent = t('bulk.title_named', { name: cleanName });
+    }
+  } else {
+    dfBulkApplyPresetSelection(false);
+  }
+
+  const textEl = $('#df-bulk-text'); if (textEl) textEl.value = '';
+  const skEl = $('#df-bulk-single-key'); if (skEl) skEl.value = '';
+  const snEl = $('#df-bulk-single-name'); if (snEl) snEl.value = '';
+  const hideEl = $('#df-bulk-hide-secondary'); if (hideEl) hideEl.checked = true;
+
+  dfBulkSetMode(initialMode === 'single' ? 'single' : 'bulk');
+  const scrim = $('#df-bulk-scrim');
+  const modal = $('#df-bulk-modal');
+  if (scrim) scrim.hidden = false;
+  if (modal) modal.hidden = false;
+  setTimeout(() => {
+    const focusEl = dfBulk.mode === 'single' ? $('#df-bulk-single-key') : $('#df-bulk-text');
+    focusEl?.focus?.();
+  }, 40);
+}
+
+function dfCloseBulkModal() {
+  const scrim = $('#df-bulk-scrim');
+  const modal = $('#df-bulk-modal');
+  if (scrim) scrim.hidden = true;
+  if (modal) modal.hidden = true;
+}
+
+function dfBuildBulkModels(modelIdsText, sourceModels, apiType, hideFlag) {
+  const ids = String(modelIdsText || '')
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!ids.length) return [];
+  const donorById = new Map((sourceModels || []).map((m) => [m.id, m]));
+  const aliases = new Set();
+  const isReasoningApi = apiType === 'anthropic-messages' || apiType === 'openai-responses';
+
+  return ids.map((mid) => {
+    const donor = donorById.get(mid);
+    const base = donor ? JSON.parse(JSON.stringify(donor)) : {
+      id: mid,
+      name: mid,
+      inputs: ['text'],
+      reasoning: isReasoningApi,
+      contextWindow: 200000,
+      maxTokens: 32768,
+      defaultMaxOut: 16384,
+      supportsTools: true,
+      thinking: {
+        mode: isReasoningApi ? 'anthropic-adaptive' : 'off',
+        efforts: ['low', 'medium', 'high'],
+        defaultLevel: 'high',
+      },
+    };
+    base.id = mid;
+    base.name = base.name || mid;
+    base.alias = typeof uniqueAlias === 'function' ? uniqueAlias(base.alias || mid, '', aliases) : mid;
+    base.enabled = true;
+    if (hideFlag) base.hidden = true;
+    else delete base.hidden;
+    return base;
+  });
+}
+
+function dfSubmitBulkKeys() {
+  if (!state.config) {
+    toast(t('provider.offline_add'), 'err');
+    return;
+  }
+  const meta = dfBulkSelectedMeta();
+  if (!meta.baseUrl) {
+    toast(t('bulk.err_url'), 'err');
+    return;
+  }
+  const { entries } = dfBulkCollectEntries();
+  if (!entries.length) {
+    toast(t('bulk.err_empty'), 'err');
+    return;
+  }
+
+  const hideSecondary = Boolean($('#df-bulk-hide-secondary')?.checked);
+  const modelsText = $('#df-bulk-models')?.value || '';
+  const existingSame = dfFindExistingSameEndpoint(meta.baseUrl);
+  const hasVisiblePrimary = existingSame.some((p) => p.enabled && (p.models || []).some((m) => m.enabled && !m.hidden));
+
+  const usedIds = new Set((state.config.providers || []).map((x) => String(x.id || '').toLowerCase()));
+  const baseSlug = String(meta.baseId || 'provider').replace(/[^a-zA-Z0-9_-]/g, '-').toLowerCase() || 'provider';
+
+  entries.forEach((entry, idx) => {
+    let id = baseSlug;
+    let suffix = 2;
+    while (usedIds.has(id.toLowerCase())) {
+      id = baseSlug + '-' + suffix++;
+    }
+    usedIds.add(id.toLowerCase());
+
+    const shouldHide = hideSecondary && (hasVisiblePrimary || idx > 0);
+    const models = dfBuildBulkModels(modelsText, dfBulk.sourceModels, meta.api, shouldHide);
+    state.config.providers.push({
+      id,
+      name: entry.name,
+      enabled: true,
+      api: meta.api,
+      baseUrl: meta.baseUrl,
+      auth: meta.auth,
+      apiKey: entry.apiKey,
+      source: 'manual',
+      models,
+    });
+  });
+
+  dfCloseBulkModal();
+  markDirty(true);
+  renderProviders();
+  rerenderRoutingFormPreservingDrafts();
+  toast(t('bulk.added_toast', { count: entries.length }), 'ok');
+}
+
+function initDfBulkKeys() {
+  const openBtn = $('#btn-bulk-add');
+  if (openBtn) openBtn.onclick = () => dfOpenBulkModal('', 'bulk');
+
+  const scrim = $('#df-bulk-scrim');
+  if (scrim) scrim.onclick = dfCloseBulkModal;
+  const closeBtn = $('#df-bulk-close');
+  if (closeBtn) closeBtn.onclick = dfCloseBulkModal;
+  const cancelBtn = $('#df-bulk-cancel');
+  if (cancelBtn) cancelBtn.onclick = dfCloseBulkModal;
+
+  dfAll('#df-bulk-mode .df-bulk-mode-btn').forEach((b) => {
+    b.onclick = () => dfBulkSetMode(b.dataset.dfBmode || 'bulk');
+  });
+
+  const presetSel = $('#df-bulk-preset');
+  if (presetSel) presetSel.onchange = () => dfBulkApplyPresetSelection(false);
+
+  const urlInput = $('#df-bulk-url');
+  if (urlInput) urlInput.oninput = dfBulkUpdateCounter;
+  const textEl = $('#df-bulk-text');
+  if (textEl) textEl.oninput = dfBulkUpdateCounter;
+  const singleKey = $('#df-bulk-single-key');
+  if (singleKey) singleKey.oninput = dfBulkUpdateCounter;
+  const submitBtn = $('#df-bulk-submit');
+  if (submitBtn) submitBtn.onclick = dfSubmitBulkKeys;
+
+  const provList = $('#providers-list');
+  if (provList && typeof provList.addEventListener === 'function') {
+    provList.addEventListener('click', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('.p-bulk') : null;
+      if (!btn) return;
+      const card = btn.closest('.prov-card');
+      const pid = card ? card.dataset.id : '';
+      if (pid) dfOpenBulkModal(pid, 'bulk');
+    });
+  }
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('keydown', (e) => {
+      const modal = $('#df-bulk-modal');
+      if (e.key === 'Escape' && modal && !modal.hidden) dfCloseBulkModal();
+    });
+  }
+}

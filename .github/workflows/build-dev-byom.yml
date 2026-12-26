@@ -92,7 +92,8 @@ jobs:
           grep -aq "agy-android-dns-fix-v1" "$OUT_BIN" || { echo "ERROR: android DNS fix sentinel missing!"; exit 1; }
           grep -aq "rt-provider-pool-strategy" "$OUT_BIN" || { echo "ERROR: Studio provider pool UI missing from binary!"; exit 1; }
           grep -aq "driveflare-studio-theme-v1" "$OUT_BIN" || { echo "ERROR: Driveflare Studio theme missing from binary!"; exit 1; }
-          echo "Verified: android_dns_fix + provider_pool + Driveflare Studio UI + Bahasa Indonesia + seccomp patch all present"
+          grep -aq "driveflare-bulk-keys-v1" "$OUT_BIN" || { echo "ERROR: Bulk API Keys UI missing from binary!"; exit 1; }
+          echo "Verified: android_dns_fix + provider_pool + Driveflare Studio UI + Bulk Keys + Bahasa Indonesia + seccomp patch all present"
           rm -rf "$WORK_DIR"
 
       - name: Build Antigravity Dev APK with BYOM (--dev)
@@ -116,6 +117,7 @@ jobs:
           grep -aq "agy-android-dns-fix-v1" "$TMP_BIN"
           grep -aq "rt-provider-pool-strategy" "$TMP_BIN"
           grep -aq "driveflare-studio-theme-v1" "$TMP_BIN"
+          grep -aq "driveflare-bulk-keys-v1" "$TMP_BIN"
           PYTHONPATH="$PWD/patches" python3 -m groups.syscalls.module "$TMP_BIN" --verify >/dev/null
           rm -f "$TMP_BIN"
           TMP_MAN="$(mktemp)"
