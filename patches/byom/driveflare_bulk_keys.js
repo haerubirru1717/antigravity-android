@@ -3,6 +3,8 @@ const dfBulk = {
   mode: 'bulk', // 'single' | 'bulk'
   sourceProviderId: '',
   sourceModels: null,
+  fetchedModels: [],
+  filter: '',
 };
 
 function dfNormalizeBaseUrl(url) {
@@ -132,6 +134,10 @@ function dfBulkApplyPresetSelection(keepModels) {
     const curUrl = (urlEl && urlEl.value.trim()) || (preset && preset.baseUrl) || '';
     const same = dfFindExistingSameEndpoint(curUrl);
     const donor = same.find((p) => (p.models || []).length > 0);
+    dfBulk.fetchedModels = [];
+    dfBulk.filter = '';
+    const pickerEl = $('#df-bulk-picker');
+    if (pickerEl) pickerEl.classList?.toggle?.('hidden', true);
     if (donor) {
       dfBulk.sourceModels = donor.models;
       modelsEl.value = donor.models.map((m) => m.id).join(', ');
@@ -203,6 +209,12 @@ function dfOpenBulkModal(sourceProviderId, initialMode) {
   }
   dfBulk.sourceProviderId = sourceProviderId || '';
   dfBulk.sourceModels = null;
+  dfBulk.fetchedModels = [];
+  dfBulk.filter = '';
+  const pickerEl = $('#df-bulk-picker');
+  if (pickerEl) pickerEl.classList?.toggle?.('hidden', true);
+  const filterEl = $('#df-bulk-model-filter');
+  if (filterEl) filterEl.value = '';
 
   const presets = dfBulkPresetMap();
   const srcProv = sourceProviderId
@@ -353,6 +365,121 @@ function dfSubmitBulkKeys() {
   toast(t('bulk.added_toast', { count: entries.length }), 'ok');
 }
 
+function dfBulkSelectedModelIds() {
+  return String($('#df-bulk-models')?.value || '')
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function dfBulkSetSelectedModelIds(ids) {
+  const el = $('#df-bulk-models');
+  if (el) el.value = ids.join(', ');
+  dfBulkRenderModelPicker();
+}
+
+function dfBulkFmtCtx(ctx) {
+  const n = Number(ctx || 0);
+  if (n >= 1000000) return (n / 1000000).toFixed(2).replace(/\.00$/, '') + 'M';
+  if (n >= 1000) return Math.round(n / 1000) + 'K';
+  return '';
+}
+
+function dfBulkRenderModelPicker() {
+  const wrap = $('#df-bulk-picker');
+  const listEl = $('#df-bulk-picker-list');
+  const metaEl = $('#df-bulk-picker-count');
+  if (!wrap || !listEl) return;
+  const all = dfBulk.fetchedModels || [];
+  if (!all.length) {
+    wrap.classList?.toggle?.('hidden', true);
+    return;
+  }
+  wrap.classList?.toggle?.('hidden', false);
+  const selectedSet = new Set(dfBulkSelectedModelIds());
+  const q = String(dfBulk.filter || '').trim().toLowerCase();
+  const visible = all
+    .filter((m) => !q || String(m.id || '').toLowerCase().includes(q) || String(m.name || '').toLowerCase().includes(q))
+    .slice()
+    .sort((a, b) => {
+      const sa = selectedSet.has(a.id) ? 0 : 1;
+      const sb = selectedSet.has(b.id) ? 0 : 1;
+      if (sa !== sb) return sa - sb;
+      return String(a.id || '').localeCompare(String(b.id || ''));
+    });
+
+  if (metaEl) {
+    metaEl.textContent = t('bulk.picker_selected', { count: selectedSet.size, total: all.length });
+  }
+  if (!visible.length) {
+    listEl.innerHTML = '<div class="mut" style="padding:4px 2px;">' + esc(t('bulk.picker_empty')) + '</div>';
+    return;
+  }
+  listEl.innerHTML = visible.map((m) => {
+    const on = selectedSet.has(m.id);
+    const ctx = dfBulkFmtCtx(m.contextWindow);
+    return '<button type="button" class="df-bulk-mchip' + (on ? ' selected' : '') + '" data-df-bmodel="' + esc(m.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+      '<span>' + (on ? '✓ ' : '+ ') + esc(m.id) + '</span>' +
+      (ctx ? '<span class="mctx">' + esc(ctx) + '</span>' : '') +
+    '</button>';
+  }).join('');
+}
+
+async function dfBulkFetchModels() {
+  const btn = $('#df-bulk-fetch');
+  const meta = dfBulkSelectedMeta();
+  if (!meta.baseUrl) {
+    toast(t('bulk.err_url'), 'err');
+    return;
+  }
+  const { entries } = dfBulkCollectEntries();
+  const existingSame = dfFindExistingSameEndpoint(meta.baseUrl);
+  const firstKey = entries.length ? entries[0].apiKey : '';
+  const fallbackProv = existingSame[0] || null;
+  if (!firstKey && !fallbackProv && meta.auth !== 'none') {
+    toast(t('bulk.fetch_need_key'), 'err');
+    return;
+  }
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = t('common.fetching');
+  }
+  try {
+    const res = await api('/api/models', 'POST', {
+      providerId: firstKey ? '' : (fallbackProv ? fallbackProv.id : ''),
+      baseUrl: meta.baseUrl,
+      api: meta.api,
+      auth: meta.auth,
+      apiKey: firstKey,
+      accountId: fallbackProv?.accountId || '',
+      customHeaders: fallbackProv?.customHeaders || {},
+    });
+    if (!res.ok) throw new Error(res.error || t('provider.discovery_failed'));
+    const discovered = res.models || [];
+    if (!discovered.length) {
+      toast(t('provider.no_models_returned'), 'err');
+      return;
+    }
+    dfBulk.fetchedModels = discovered;
+    // Merge fetched full metadata into sourceModels so selected models preserve contextWindow/reasoning/tools
+    const merged = new Map((dfBulk.sourceModels || []).map((m) => [m.id, m]));
+    for (const m of discovered) merged.set(m.id, m);
+    dfBulk.sourceModels = [...merged.values()];
+    dfBulk.filter = '';
+    const filterEl = $('#df-bulk-model-filter');
+    if (filterEl) filterEl.value = '';
+    dfBulkRenderModelPicker();
+    toast(t('provider.discovered_count', { count: discovered.length }), 'ok');
+  } catch (err) {
+    toast(t('provider.fetch_failed', { error: err.message }), 'err');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = t('bulk.fetch_btn');
+    }
+  }
+}
+
 function initDfBulkKeys() {
   const openBtn = $('#btn-bulk-add');
   if (openBtn) openBtn.onclick = () => dfOpenBulkModal('', 'bulk');
@@ -377,6 +504,49 @@ function initDfBulkKeys() {
   if (textEl) textEl.oninput = dfBulkUpdateCounter;
   const singleKey = $('#df-bulk-single-key');
   if (singleKey) singleKey.oninput = dfBulkUpdateCounter;
+  const modelsInput = $('#df-bulk-models');
+  if (modelsInput) modelsInput.oninput = dfBulkRenderModelPicker;
+
+  const fetchBtn = $('#df-bulk-fetch');
+  if (fetchBtn) fetchBtn.onclick = dfBulkFetchModels;
+  const filterInput = $('#df-bulk-model-filter');
+  if (filterInput) {
+    filterInput.oninput = (e) => {
+      dfBulk.filter = e.target.value || '';
+      dfBulkRenderModelPicker();
+    };
+  }
+  const pickAllBtn = $('#df-bulk-pick-all');
+  if (pickAllBtn) {
+    pickAllBtn.onclick = () => {
+      const q = String(dfBulk.filter || '').trim().toLowerCase();
+      const set = new Set(dfBulkSelectedModelIds());
+      for (const m of (dfBulk.fetchedModels || [])) {
+        if (!q || String(m.id || '').toLowerCase().includes(q) || String(m.name || '').toLowerCase().includes(q)) {
+          set.add(m.id);
+        }
+      }
+      dfBulkSetSelectedModelIds([...set]);
+    };
+  }
+  const pickClearBtn = $('#df-bulk-pick-clear');
+  if (pickClearBtn) pickClearBtn.onclick = () => dfBulkSetSelectedModelIds([]);
+
+  const pickerList = $('#df-bulk-picker-list');
+  if (pickerList) {
+    pickerList.onclick = (e) => {
+      const chip = e.target && e.target.closest ? e.target.closest('[data-df-bmodel]') : null;
+      if (!chip) return;
+      const mid = chip.getAttribute('data-df-bmodel');
+      if (!mid) return;
+      const cur = dfBulkSelectedModelIds();
+      const idx = cur.indexOf(mid);
+      if (idx >= 0) cur.splice(idx, 1);
+      else cur.push(mid);
+      dfBulkSetSelectedModelIds(cur);
+    };
+  }
+
   const submitBtn = $('#df-bulk-submit');
   if (submitBtn) submitBtn.onclick = dfSubmitBulkKeys;
 

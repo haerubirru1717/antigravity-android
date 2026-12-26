@@ -814,7 +814,21 @@ def patch_studio_ui(root: str, patch_dir: str) -> None:
     <div class="df-bulk-box">
       <div class="field" style="margin:0;">
         <label for="df-bulk-models" data-i18n="bulk.models_label">Model awal (opsional, pisah koma)</label>
-        <input type="text" id="df-bulk-models" placeholder="cth. mistral-large-4, deepseek-v4-1-flash-1017, zai-glm-5-4" data-i18n-placeholder="bulk.models_ph" autocomplete="off" />
+        <div class="df-bulk-model-row">
+          <input type="text" id="df-bulk-models" placeholder="cth. mistral-large-4, deepseek-v4-1-flash-1017, zai-glm-5-4" data-i18n-placeholder="bulk.models_ph" autocomplete="off" />
+          <button type="button" class="btn btn-sm" id="df-bulk-fetch" data-i18n="bulk.fetch_btn">Ambil model</button>
+        </div>
+      </div>
+      <div class="df-bulk-picker hidden" id="df-bulk-picker">
+        <div class="df-bulk-picker-bar">
+          <input type="search" id="df-bulk-model-filter" placeholder="Cari model… (cth. large-4, deepseek, glm-5)" data-i18n-placeholder="bulk.picker_search_ph" autocomplete="off" />
+          <button type="button" class="ghost-btn sm" id="df-bulk-pick-all" data-i18n="bulk.picker_all">Pilih semua</button>
+          <button type="button" class="ghost-btn sm" id="df-bulk-pick-clear" data-i18n="bulk.picker_clear">Bersihkan</button>
+        </div>
+        <div class="df-bulk-picker-meta">
+          <span class="mut" id="df-bulk-picker-count"></span>
+        </div>
+        <div class="df-bulk-picker-list" id="df-bulk-picker-list"></div>
       </div>
       <label class="df-bulk-check">
         <input type="checkbox" id="df-bulk-hide-secondary" checked />
