@@ -1299,7 +1299,7 @@ fn cmd_help(cfg: &PkgConfig) {
         "pkg {PKG_VERSION} (agy-box rust engine) -- tlx package manager\n\n\
          \x20 pkg update              fetch repository indexes\n\
          \x20 pkg upgrade             upgrade installed packages\n\
-         \x20 pkg install <pkg...>    resolve, parallel-download, extract\n\
+         \x20 pkg install <pkg...>    resolve, parallel-download, extract (supports --reinstall)\n\
          \x20 pkg remove <pkg...>     remove installed packages\n\
          \x20 pkg clean               remove cached .deb archives\n\
          \x20 pkg list [regex]        available packages\n\
