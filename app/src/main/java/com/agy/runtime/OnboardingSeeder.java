@@ -3,6 +3,7 @@ package com.agy.runtime;
 import android.content.Context;
 import android.util.Log;
 
+import com.agy.core.ByomGatewayLauncher;
 import com.agy.oauth.OAuthTokenStore;
 import com.agy.util.AtomicFileWriter;
 import com.agy.util.FileModeUtil;
@@ -155,6 +156,13 @@ public final class OnboardingSeeder {
                 }
             }
             boolean modified = false;
+
+            File byomBin = new File(runtimeBin, ByomGatewayLauncher.BINARY_NAME);
+            if (byomBin.isFile()) {
+                if (seedByomBuiltinPlugin(filesDir, byomBin, pluginsDir, root)) {
+                    modified = true;
+                }
+            }
 
             File craftTargetDir = new File(pluginsDir, "craft-anything");
             File legacyBundledMarker = new File(craftTargetDir, ".bundled_version");
@@ -376,6 +384,107 @@ public final class OnboardingSeeder {
         } catch (Exception e) {
             Log.w(TAG, "ensureUniqueDeviceInstallationUuid notice: " + e.getMessage());
         }
+    }
+
+    private static boolean seedByomBuiltinPlugin(File filesDir,
+                                                 File byomBin,
+                                                 File pluginsDir,
+                                                 JSONObject root) {
+        boolean configChanged = false;
+        try {
+            File pluginDir = new File(pluginsDir, "agy-byom");
+            File rulesDir = new File(pluginDir, "rules");
+            File skillDir = new File(pluginDir, "skills/byom-image-gen");
+            rulesDir.mkdirs();
+            skillDir.mkdirs();
+
+            JSONObject manifest = new JSONObject();
+            manifest.put("name", "agy-byom");
+            manifest.put("displayName", "BYOM Gateway & Image Studio");
+            manifest.put("version", "1.5.13-b13");
+            manifest.put("description",
+                    "Local BYOM multi-provider telemetry and native image generation & editing MCP tools "
+                            + "(Mistral FLUX multi-account pool, ChatGPT Codex OAuth gpt-image-2, Fireworks AI FLUX.1, and OpenAI Images).");
+            JSONObject author = new JSONObject();
+            author.put("name", "Antigravity Dev BYOM");
+            manifest.put("author", author);
+            writeTextIfChanged(new File(pluginDir, "plugin.json"), manifest.toString(2) + "\n");
+
+            File byomConfig = new File(ByomGatewayLauncher.getByomDir(filesDir), "config.json");
+            JSONObject mcpRoot = new JSONObject();
+            JSONObject mcpServers = new JSONObject();
+            JSONObject srv = new JSONObject();
+            srv.put("command", byomBin.getAbsolutePath());
+            JSONArray args = new JSONArray();
+            args.put("mcp");
+            args.put("--config");
+            args.put(byomConfig.getAbsolutePath());
+            srv.put("args", args);
+            mcpServers.put("agy-byom", srv);
+            mcpRoot.put("mcpServers", mcpServers);
+            writeTextIfChanged(new File(pluginDir, "mcp_config.json"), mcpRoot.toString(2) + "\n");
+
+            String ruleMd = "# BYOM Multi-Provider Image Generation & Telemetry Rules\n\n"
+                    + "When the `agy-byom` plugin is enabled in Antigravity Dev:\n\n"
+                    + "1. **Native Image Generation & Editing for ALL Chat Models (`byom_generate_image`):**\n"
+                    + "   - Every active chat model (including Mistral, DeepSeek, GLM, Qwen, Claude, and Codex) CAN generate and edit real images using the user's connected BYOM providers.\n"
+                    + "   - Whenever the user asks to create, draw, illustrate, render, or edit an image/icon/mockup asset, read `<appDataDir>/mcp/agy-byom_agy-byom/byom_generate_image.json` (if lazy-loaded) and call `call_mcp_tool` with `ServerName: \"agy-byom_agy-byom\"` and `ToolName: \"byom_generate_image\"`.\n"
+                    + "   - Pass `prompt`, `output_path` (ending in `.png`, `.jpg`, `.jpeg`, or `.webp` — e.g. inside the conversation artifact directory `<appDataDir>/brain/<conversation-id>/` or the user's project folder), optional `aspect_ratio` (`1:1`, `16:9`, `9:16`, `4:3`, `3:4`), and optional `provider` (`auto`, `mistral`, `codex`, `fireworks`, `openai`).\n"
+                    + "   - For **editing or restyling existing local images**, pass `input_image_paths` (up to 4 PNG/JPEG/WEBP paths); `auto` automatically routes image editing to ChatGPT Codex OAuth (`gpt-image-2`).\n"
+                    + "2. **BYOM Gateway Observability:**\n"
+                    + "   - Use `byom_status`, `byom_stats`, `byom_routes`, and `byom_models` on `agy-byom_agy-byom` when inspecting live BYOM provider health, pool usage, or configured models.\n";
+            writeTextIfChanged(new File(rulesDir, "AGENTS.md"), ruleMd);
+
+            String skillMd = "---\n"
+                    + "name: byom-image-gen\n"
+                    + "description: Generate new images or edit existing local images using connected BYOM providers (Mistral FLUX multi-account pool, ChatGPT Codex OAuth gpt-image-2, Fireworks AI FLUX.1, and OpenAI Images) via the byom_generate_image MCP tool.\n"
+                    + "---\n\n"
+                    + "# BYOM Multi-Provider Image Generation (`byom_generate_image`)\n\n"
+                    + "## Overview\n"
+                    + "The `agy-byom_agy-byom` MCP server connects directly to the local BYOM gateway (`127.0.0.1:24180`) to generate and edit images without dumping bulky base64 strings into context.\n\n"
+                    + "## Workflow\n"
+                    + "1. Read the lazy MCP tool schema first if needed:\n"
+                    + "   `<appDataDir>/mcp/agy-byom_agy-byom/byom_generate_image.json`\n"
+                    + "2. Call `call_mcp_tool`:\n"
+                    + "   - `ServerName`: `\"agy-byom_agy-byom\"`\n"
+                    + "   - `ToolName`: `\"byom_generate_image\"`\n"
+                    + "   - `Arguments`:\n"
+                    + "     - `prompt` (required): Rich visual description (lighting, style, subject, composition).\n"
+                    + "     - `output_path` (required): Local destination ending in `.png`, `.jpg`, `.jpeg`, or `.webp`.\n"
+                    + "     - `provider` (optional): `\"auto\"` (default: follows BYOM Studio Image Engine setting with multi-account round-robin & cross-provider failover), `\"mistral\"` (Black Forest Labs FLUX), `\"codex\"` (ChatGPT OAuth `gpt-image-2`), `\"fireworks\"` (`FLUX.1`), or `\"openai\"` (`gpt-image-1`).\n"
+                    + "     - `aspect_ratio` (optional): `\"1:1\"` (default), `\"16:9\"`, `\"9:16\"`, `\"4:3\"`, or `\"3:4\"`.\n"
+                    + "     - `input_image_paths` (optional): Array of up to 4 local PNG/JPEG/WEBP paths for image editing via `codex` (`gpt-image-2`).\n"
+                    + "3. Inspect the returned `savedPath` visually with `read_file` if quality verification is needed, or embed it in an artifact if saved inside `<appDataDir>/brain/<conversation-id>/`.\n";
+            writeTextIfChanged(new File(skillDir, "SKILL.md"), skillMd);
+
+            JSONObject plugins = root.optJSONObject("plugins");
+            if (plugins == null) {
+                plugins = new JSONObject();
+                root.put("plugins", plugins);
+                configChanged = true;
+            }
+            JSONObject entry = plugins.optJSONObject("agy-byom");
+            if (entry == null) {
+                entry = new JSONObject();
+                entry.put("enabled", true);
+                plugins.put("agy-byom", entry);
+                configChanged = true;
+            } else if (!entry.has("enabled")) {
+                entry.put("enabled", true);
+                configChanged = true;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "seedByomBuiltinPlugin notice: " + e.getMessage());
+        }
+        return configChanged;
+    }
+
+    private static void writeTextIfChanged(File target, String content) throws Exception {
+        String existing = readTextQuietly(target);
+        if (content.equals(existing)) {
+            return;
+        }
+        AtomicFileWriter.writeText(target, content);
     }
 
     private static String readTextQuietly(File file) {

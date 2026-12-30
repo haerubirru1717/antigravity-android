@@ -38,9 +38,18 @@ def patch_types(root: str) -> None:
         '\tPromptCacheControl      bool                           `json:"promptCacheControl"`           // Inject Anthropic ephemeral cache_control breakpoints\n'
         '\tProviderPoolStrategy    string                         `json:"providerPoolStrategy,omitempty"`    // "", "off", "fill-first", "round-robin"\n'
         '\tProviderPoolStickyLimit int                            `json:"providerPoolStickyLimit,omitempty"` // 1..50, default 3 when <= 0\n'
+        '\tImageProvider           string                         `json:"imageProvider,omitempty"`           // "", "auto", "mistral", "codex", "fireworks", "openai"\n'
+        '\tImageFallbackEnabled    *bool                          `json:"imageFallbackEnabled,omitempty"`    // nil defaults to true\n'
+        '\tFireworksImageModel     string                         `json:"fireworksImageModel,omitempty"`     // "", "flux-1-schnell-fp8", "flux-1-dev-fp8"\n'
         "}"
     )
-    replace_once(p, old, new, "config/types.go RoutingConfig pool fields")
+    replace_once(p, old, new, "config/types.go RoutingConfig pool + image fields")
+    replace_once(
+        p,
+        "func (r RoutingConfig) SubagentRoutingActive() bool {\n\treturn r.SubagentRoutingEnabled == nil || *r.SubagentRoutingEnabled\n}",
+        "func (r RoutingConfig) SubagentRoutingActive() bool {\n\treturn r.SubagentRoutingEnabled == nil || *r.SubagentRoutingEnabled\n}\n\nfunc (r RoutingConfig) ImageFallbackActive() bool {\n\treturn r.ImageFallbackEnabled == nil || *r.ImageFallbackEnabled\n}",
+        "config/types.go ImageFallbackActive helper",
+    )
 
 
 def patch_validate(root: str) -> None:
@@ -67,9 +76,21 @@ def patch_validate(root: str) -> None:
         "\t}\n"
         "\tif cfg.Routing.ProviderPoolStickyLimit < 0 || cfg.Routing.ProviderPoolStickyLimit > 50 {\n"
         '\t\treturn fmt.Errorf("routing.providerPoolStickyLimit must be between 0 and 50 (got %d)", cfg.Routing.ProviderPoolStickyLimit)\n'
+        "\t}\n"
+        "\tcfg.Routing.ImageProvider = strings.ToLower(strings.TrimSpace(cfg.Routing.ImageProvider))\n"
+        "\tswitch cfg.Routing.ImageProvider {\n"
+        '\tcase "", "auto", "mistral", "codex", "fireworks", "openai":\n'
+        "\tdefault:\n"
+        '\t\treturn fmt.Errorf("routing.imageProvider must be auto, mistral, codex, fireworks, or openai (got %q)", cfg.Routing.ImageProvider)\n'
+        "\t}\n"
+        "\tcfg.Routing.FireworksImageModel = strings.ToLower(strings.TrimSpace(cfg.Routing.FireworksImageModel))\n"
+        "\tswitch cfg.Routing.FireworksImageModel {\n"
+        '\tcase "", "flux-1-schnell-fp8", "flux-1-dev-fp8":\n'
+        "\tdefault:\n"
+        '\t\treturn fmt.Errorf("routing.fireworksImageModel must be flux-1-schnell-fp8 or flux-1-dev-fp8 (got %q)", cfg.Routing.FireworksImageModel)\n'
         "\t}"
     )
-    replace_once(p, old, new, "config/validate.go providerPool validation")
+    replace_once(p, old, new, "config/validate.go providerPool + image routing validation")
 
 
 def patch_breaker(root: str) -> None:
@@ -175,17 +196,19 @@ def patch_server_studio_nav(root: str) -> None:
         '\ts.mux.HandleFunc("/studio/", s.protectAdminAPI(s.handleStudioUI))'
     )
     new = (
+        '\ts.mux.HandleFunc("/api/v1/images/providers", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleImageProviders)))\n'
+        '\ts.mux.HandleFunc("/api/v1/images/generate", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleImageGenerate)))\n\n'
         '\t// Gemini wire proxy endpoints\n'
         '\ts.mux.HandleFunc("/studio", s.protectStudioNavigation(s.handleStudioUI))\n'
         '\ts.mux.HandleFunc("/studio/", s.protectStudioNavigation(s.handleStudioUI))'
     )
-    replace_once(p, old, new, "server/server.go protectStudioNavigation routes")
+    replace_once(p, old, new, "server/server.go image generation + protectStudioNavigation routes")
 
     replace_once(
         p,
         "\tproxyMu              sync.Mutex\n\tlastProxyURL         string\n}",
-        "\tproxyMu              sync.Mutex\n\tlastProxyURL         string\n\tinflight             inFlightBroker\n}",
-        "server/server.go add inflightBroker field",
+        "\tproxyMu              sync.Mutex\n\tlastProxyURL         string\n\tinflight             inFlightBroker\n\timageCursor          atomic.Uint64\n}",
+        "server/server.go add inflightBroker + imageCursor fields",
     )
 
     proxy_p = os.path.join(root, "internal/server/proxy.go")
@@ -970,6 +993,205 @@ def patch_studio_ui(root: str, patch_dir: str) -> None:
             f.write("\n")
         print(f"OK: connect hub locale {code}.json (+{len(additions)} keys)")
 
+    # 11. Build #13 Multi-Provider Image Generation Studio ("Studio Gambar" subtab in Lainnya)
+    replace_once(
+        tmpl,
+        '        <button type="button" role="tab" id="subbtn-routing" class="subtab" data-sub="routing" aria-controls="sub-routing" aria-selected="false" tabindex="-1" data-i18n="nav.routing">Routing</button>',
+        '        <button type="button" role="tab" id="subbtn-images" class="subtab" data-sub="images" aria-controls="sub-images" aria-selected="false" tabindex="-1" data-i18n="nav.images">Studio Gambar</button>\n'
+        '        <button type="button" role="tab" id="subbtn-routing" class="subtab" data-sub="routing" aria-controls="sub-routing" aria-selected="false" tabindex="-1" data-i18n="nav.routing">Routing</button>',
+        "ui.tmpl.html add Studio Gambar subtab button",
+    )
+    image_studio_html = """      <!-- SUBVIEW 2: IMAGE GENERATION STUDIO -->
+      <div class="subview" id="sub-images" role="tabpanel" aria-labelledby="subbtn-images">
+        <div class="df-img-wrap" id="df-img-studio-card">
+          <div class="card">
+            <div class="ch">
+              <span class="ch-title"><span data-i18n="imggen.cfg_title">Mesin Gambar BYOM</span> <span class="badge b-gray" id="df-img-ready-badge">0 aktif</span></span>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span class="mut mono" id="df-img-cfg-status"></span>
+                <button type="button" class="btn btn-primary btn-sm" id="df-img-save-btn" data-i18n="imggen.save_btn">Simpan Default</button>
+              </div>
+            </div>
+            <div class="mut" style="margin-bottom:10px;" data-i18n="imggen.cfg_desc">Pilih mesin pembuat gambar default untuk agent MCP (byom_generate_image) dan Studio.</div>
+            <div class="df-img-pills" id="df-img-prov-pills"></div>
+            <div class="divider"></div>
+            <div class="grid-2" style="margin-top:8px;">
+              <div class="field">
+                <label for="rt-img-provider" data-i18n="imggen.provider_label">Provider gambar utama</label>
+                <select id="rt-img-provider">
+                  <option value="auto" data-i18n="imggen.opt_auto">Otomatis (Mistral FLUX → Codex → Fireworks → OpenAI)</option>
+                  <option value="mistral" data-i18n="imggen.opt_mistral">Mistral AI (Black Forest Labs FLUX · Pool Multi-Akun)</option>
+                  <option value="codex" data-i18n="imggen.opt_codex">ChatGPT Codex OAuth (gpt-image-2 · Buat &amp; Edit)</option>
+                  <option value="fireworks" data-i18n="imggen.opt_fireworks">Fireworks AI (FLUX.1)</option>
+                  <option value="openai" data-i18n="imggen.opt_openai">OpenAI Images (/v1/images/generations)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="rt-fw-img-model" data-i18n="imggen.fw_model_label">Model gambar Fireworks AI</label>
+                <select id="rt-fw-img-model">
+                  <option value="flux-1-schnell-fp8" data-i18n="imggen.fw_schnell">FLUX.1 Schnell FP8 (cepat · 4 langkah)</option>
+                  <option value="flux-1-dev-fp8" data-i18n="imggen.fw_dev">FLUX.1 Dev FP8 (detail tinggi · 28 langkah)</option>
+                </select>
+              </div>
+            </div>
+            <div class="toggle-row" style="margin-top:8px;">
+              <div>
+                <div class="toggle-label" data-i18n="imggen.fallback_label">Failover gambar otomatis</div>
+                <div class="mut" data-i18n="imggen.fallback_desc">Otomatis pindah ke akun/provider gambar berikutnya saat kena limit 429 atau gangguan</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="rt-img-fallback" checked aria-label="Automatic image failover" data-i18n-aria-label="imggen.fallback_label" /><span class="switch-track" aria-hidden="true"></span></label>
+            </div>
+            <div class="mut" style="margin-top:8px;" data-i18n="imggen.mcp_hint">Tips: Di chat Antigravity Dev, semua model otomatis bisa membuat &amp; mengedit gambar lewat tool MCP byom_generate_image.</div>
+          </div>
+
+          <div class="card">
+            <div class="ch">
+              <span class="ch-title" data-i18n="imggen.play_title">Playground Uji Buat Gambar</span>
+            </div>
+            <div class="mut" style="margin-bottom:10px;" data-i18n="imggen.play_desc">Uji langsung pembuatan gambar dari provider BYOM yang terhubung dan unduh hasilnya.</div>
+            <div class="grid-2">
+              <div class="field">
+                <label for="df-img-play-provider" data-i18n="imggen.play_provider_label">Mesin uji</label>
+                <select id="df-img-play-provider">
+                  <option value="auto" data-i18n="imggen.opt_follow_default">Ikuti Default Routing</option>
+                  <option value="mistral" data-i18n="imggen.opt_mistral">Mistral AI (Black Forest Labs FLUX · Pool Multi-Akun)</option>
+                  <option value="codex" data-i18n="imggen.opt_codex">ChatGPT Codex OAuth (gpt-image-2 · Buat &amp; Edit)</option>
+                  <option value="fireworks" data-i18n="imggen.opt_fireworks">Fireworks AI (FLUX.1)</option>
+                  <option value="openai" data-i18n="imggen.opt_openai">OpenAI Images (/v1/images/generations)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label data-i18n="imggen.aspect_label">Rasio aspek</label>
+                <div class="df-img-ratios" id="df-img-ratios" role="group">
+                  <button type="button" class="df-img-ratio-btn active" data-ratio="1:1" aria-pressed="true">1:1</button>
+                  <button type="button" class="df-img-ratio-btn" data-ratio="16:9" aria-pressed="false">16:9</button>
+                  <button type="button" class="df-img-ratio-btn" data-ratio="9:16" aria-pressed="false">9:16</button>
+                  <button type="button" class="df-img-ratio-btn" data-ratio="4:3" aria-pressed="false">4:3</button>
+                  <button type="button" class="df-img-ratio-btn" data-ratio="3:4" aria-pressed="false">3:4</button>
+                </div>
+              </div>
+              <div class="field span-2">
+                <label for="df-img-prompt" data-i18n="imggen.prompt_label">Deskripsi gambar (prompt)</label>
+                <textarea id="df-img-prompt" rows="3" placeholder="cth. Ilustrasi kedai kopi futuristik di Jakarta saat senja…" data-i18n-placeholder="imggen.prompt_ph"></textarea>
+              </div>
+            </div>
+            <div class="df-img-actions">
+              <button type="button" class="btn btn-primary" id="df-img-gen-btn" data-i18n="imggen.gen_btn">🎨 Buat Gambar</button>
+              <span class="mut mono" id="df-img-status"></span>
+            </div>
+            <div class="df-img-err hidden" id="df-img-err"></div>
+            <div class="df-img-result hidden" id="df-img-result">
+              <div class="df-img-frame"><img id="df-img-preview" alt="Generated BYOM image" /></div>
+              <div class="df-img-meta-bar">
+                <div class="df-img-meta-tags" id="df-img-meta"></div>
+                <a class="btn btn-primary btn-sm" id="df-img-download" href="#" download="byom-image.png" data-i18n="imggen.download_btn">⬇ Unduh Gambar</a>
+              </div>
+              <div class="mut hidden" id="df-img-revised"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- SUBVIEW 3: ROUTING -->"""
+    replace_once(
+        tmpl,
+        "      <!-- SUBVIEW 3: ROUTING -->",
+        image_studio_html,
+        "ui.tmpl.html add sub-images Studio Gambar subview",
+    )
+    replace_once(
+        tmpl,
+        "  $('#rt-provider-pool-sticky-wrap')?.classList?.toggle('hidden', poolStrat !== 'round-robin');",
+        "  $('#rt-provider-pool-sticky-wrap')?.classList?.toggle('hidden', poolStrat !== 'round-robin');\n"
+        "  if (typeof syncDfImageRoutingToForm === 'function') syncDfImageRoutingToForm(rt);",
+        "ui.tmpl.html renderRoutingForm syncs image routing fields",
+    )
+    replace_once(
+        tmpl,
+        "    rt.providerPoolStickyLimit = parsedSticky;\n  }",
+        "    rt.providerPoolStickyLimit = parsedSticky;\n  }\n"
+        "  if (typeof collectDfImageRoutingFromForm === 'function') collectDfImageRoutingFromForm(rt);",
+        "ui.tmpl.html collectRoutingAndSync collects image routing fields",
+    )
+    with open(os.path.join(patch_dir, "driveflare_image_gen.css"), "r", encoding="utf-8") as f:
+        img_css = f.read()
+    replace_once(
+        tmpl,
+        "\n</style>\n</head>",
+        "\n" + img_css + "\n</style>\n</head>",
+        "ui.tmpl.html inject driveflare_image_gen.css",
+    )
+    with open(os.path.join(patch_dir, "driveflare_image_gen.js"), "r", encoding="utf-8") as f:
+        img_js = f.read()
+    replace_once(
+        tmpl,
+        "/* ---------- Init ---------- */",
+        img_js + "\n/* ---------- Init ---------- */",
+        "ui.tmpl.html inject driveflare_image_gen.js",
+    )
+    replace_once(
+        tmpl,
+        "  initDfConnectHub();\n",
+        "  initDfConnectHub();\n  initDfImageStudio();\n",
+        "ui.tmpl.html wire initDfImageStudio()",
+    )
+    replace_once(
+        tmpl,
+        "  if (typeof renderDfConnectHub === 'function') renderDfConnectHub(isBackgroundPoll);",
+        "  if (typeof renderDfConnectHub === 'function') renderDfConnectHub(isBackgroundPoll);\n"
+        "  if (!isBackgroundPoll && typeof refreshDfImageProviders === 'function') refreshDfImageProviders();",
+        "ui.tmpl.html renderAll refreshes image provider pills",
+    )
+    with open(os.path.join(patch_dir, "driveflare_image_locales.json"), "r", encoding="utf-8") as f:
+        img_locales = json.load(f)
+    for code, additions in img_locales.items():
+        lp = os.path.join(root, "plugin/sidecars/byom_studio/src", code + ".json")
+        with open(lp, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        for k, v in additions.items():
+            if k in data:
+                raise RuntimeError(f"Duplicate locale key {k} in {code}.json")
+            data[k] = v
+        with open(lp, "w", encoding="utf-8") as f:
+            json.dump(dict(sorted(data.items())), f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        print(f"OK: image studio locale {code}.json (+{len(additions)} keys)")
+
+
+def patch_mcp(root: str) -> None:
+    mcp_p = os.path.join(root, "internal/antigravity/mcp.go")
+    old_list = (
+        '\t\t\t\t\t\t\t"offset":     map[string]any{"type": "integer", "minimum": 0},\n'
+        '\t\t\t\t\t\t\t"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 100},\n'
+        "\t\t\t\t\t\t}},\n"
+        "\t\t\t\t\t},\n"
+        "\t\t\t\t},"
+    )
+    new_list = (
+        '\t\t\t\t\t\t\t"offset":     map[string]any{"type": "integer", "minimum": 0},\n'
+        '\t\t\t\t\t\t\t"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 100},\n'
+        "\t\t\t\t\t\t}},\n"
+        "\t\t\t\t\t},\n"
+        "\t\t\t\t\tmcpGenerateImageToolDef(),\n"
+        "\t\t\t\t},"
+    )
+    replace_once(mcp_p, old_list, new_list, "antigravity/mcp.go register byom_generate_image in tools/list")
+
+    replace_once(
+        mcp_p,
+        "func handleMCPToolWithArgs(client *http.Client, baseURL, name string, args map[string]any) (string, bool) {\n\tendpoint := baseURL + \"/api/v1/overview\"",
+        "func handleMCPToolWithArgs(client *http.Client, baseURL, name string, args map[string]any) (string, bool) {\n\tif name == \"byom_generate_image\" {\n\t\treturn handleMCPGenerateImage(baseURL, args)\n\t}\n\tendpoint := baseURL + \"/api/v1/overview\"",
+        "antigravity/mcp.go dispatch byom_generate_image",
+    )
+
+    mcp_test_p = os.path.join(root, "internal/antigravity/mcp_test.go")
+    replace_once(
+        mcp_test_p,
+        '\twantNames := []string{"byom_status", "byom_stats", "byom_routes", "byom_models"}',
+        '\twantNames := []string{"byom_status", "byom_stats", "byom_routes", "byom_models", "byom_generate_image"}',
+        "antigravity/mcp_test.go include byom_generate_image in wantNames",
+    )
+
 
 def main() -> None:
     if len(sys.argv) != 3:
@@ -984,13 +1206,18 @@ def main() -> None:
     shutil.copy2(os.path.join(patch_dir, "studio_nav_test.go"), os.path.join(repo_dir, "internal/server/studio_nav_test.go"))
     shutil.copy2(os.path.join(patch_dir, "inflight_broker.go"), os.path.join(repo_dir, "internal/server/inflight_broker.go"))
     shutil.copy2(os.path.join(patch_dir, "inflight_broker_test.go"), os.path.join(repo_dir, "internal/server/inflight_broker_test.go"))
-    print("OK: copied Go files (android_dns_fix.go, provider_pool.go, provider_pool_test.go, studio_nav_test.go, inflight_broker.go, inflight_broker_test.go)")
+    shutil.copy2(os.path.join(patch_dir, "image_gen.go"), os.path.join(repo_dir, "internal/server/image_gen.go"))
+    shutil.copy2(os.path.join(patch_dir, "image_gen_test.go"), os.path.join(repo_dir, "internal/server/image_gen_test.go"))
+    shutil.copy2(os.path.join(patch_dir, "mcp_image.go"), os.path.join(repo_dir, "internal/antigravity/mcp_image.go"))
+    shutil.copy2(os.path.join(patch_dir, "mcp_image_test.go"), os.path.join(repo_dir, "internal/antigravity/mcp_image_test.go"))
+    print("OK: copied Go files (android_dns_fix, provider_pool, studio_nav, inflight_broker, image_gen, mcp_image)")
 
     patch_types(repo_dir)
     patch_validate(repo_dir)
     patch_breaker(repo_dir)
     patch_router(repo_dir)
     patch_server_studio_nav(repo_dir)
+    patch_mcp(repo_dir)
     patch_studio_ui(repo_dir, patch_dir)
     print("ALL BYOM PATCHES APPLIED CLEANLY")
 
