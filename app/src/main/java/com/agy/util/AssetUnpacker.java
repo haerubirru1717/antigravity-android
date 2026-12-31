@@ -31,7 +31,7 @@ import java.util.zip.ZipFile;
 public final class AssetUnpacker {
 
     private static final String TAG = "AssetUnpacker";
-    private static final int STREAM_BUFFER_BYTES = 128 * 1024;
+    private static final int STREAM_BUFFER_BYTES = 256 * 1024;
 
     private AssetUnpacker() {
     }
@@ -42,6 +42,24 @@ public final class AssetUnpacker {
      * only if no APK path is accessible.
      */
     public static void unpackTree(Context context, String assetDir, File destDir)
+            throws IOException {
+        unpackTreeInternal(context, assetDir, destDir, null);
+    }
+
+    /**
+     * Same as {@link #unpackTree(Context, String, File)}, while computing each
+     * extracted file's lowercase SHA-256 digest on the fly so callers can verify
+     * manifests without re-reading large binaries back from flash storage.
+     */
+    public static java.util.Map<String, String> unpackTreeWithHashes(
+            Context context, String assetDir, File destDir) throws IOException {
+        java.util.Map<String, String> hashes = new java.util.HashMap<>();
+        unpackTreeInternal(context, assetDir, destDir, hashes);
+        return hashes;
+    }
+
+    private static void unpackTreeInternal(Context context, String assetDir, File destDir,
+                                           java.util.Map<String, String> hashesOut)
             throws IOException {
         if (context == null) {
             throw new IOException("null context unpacking " + assetDir);
@@ -64,7 +82,7 @@ public final class AssetUnpacker {
                 continue;
             }
             try {
-                extractedFiles += unpackFromApkZip(apkFile, zipPrefix, destDir);
+                extractedFiles += unpackFromApkZip(apkFile, zipPrefix, destDir, hashesOut);
             } catch (IOException e) {
                 if (firstZipError == null) {
                     firstZipError = e;
@@ -83,14 +101,19 @@ public final class AssetUnpacker {
 
         Log.w(TAG, "no entries found via APK ZipFile for " + zipPrefix
                 + "; falling back to AssetManager");
-        unpackTree(context.getAssets(), cleanDir, destDir);
+        if (hashesOut != null) {
+            hashesOut.clear();
+        }
+        unpackTreeInternal(context.getAssets(), cleanDir, destDir, cleanDir + "/", hashesOut);
     }
 
-    private static int unpackFromApkZip(File apkFile, String zipPrefix, File destDir)
+    private static int unpackFromApkZip(File apkFile, String zipPrefix, File destDir,
+                                        java.util.Map<String, String> hashesOut)
             throws IOException {
         String canonicalDestRoot = destDir.getCanonicalPath() + File.separator;
         int count = 0;
         byte[] buffer = new byte[STREAM_BUFFER_BYTES];
+        java.security.MessageDigest digest = hashesOut != null ? newSha256() : null;
 
         try (ZipFile zipFile = new ZipFile(apkFile)) {
             List<ZipEntry> matching = new ArrayList<>();
@@ -137,6 +160,9 @@ public final class AssetUnpacker {
                 if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
                     throw new IOException("cannot create parent directory " + parent);
                 }
+                if (digest != null) {
+                    digest.reset();
+                }
                 long expectedSize = entry.getSize();
                 long written = 0L;
                 try (InputStream in = zipFile.getInputStream(entry);
@@ -144,6 +170,9 @@ public final class AssetUnpacker {
                     int read;
                     while ((read = in.read(buffer)) > 0) {
                         out.write(buffer, 0, read);
+                        if (digest != null) {
+                            digest.update(buffer, 0, read);
+                        }
                         written += read;
                     }
                 } catch (IOException ioe) {
@@ -156,10 +185,30 @@ public final class AssetUnpacker {
                     throw new IOException("incomplete unpack for " + entryName
                             + " (wrote " + written + " of " + expectedSize + " bytes)");
                 }
+                if (hashesOut != null && digest != null) {
+                    hashesOut.put(relPath.replace('\\', '/'), toHex(digest.digest()));
+                }
                 count++;
             }
         }
         return count;
+    }
+
+    private static java.security.MessageDigest newSha256() throws IOException {
+        try {
+            return java.security.MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IOException("SHA-256 unavailable", e);
+        }
+    }
+
+    private static String toHex(byte[] hash) {
+        StringBuilder sb = new StringBuilder(hash.length * 2);
+        for (byte b : hash) {
+            sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+            sb.append(Character.forDigit(b & 0xF, 16));
+        }
+        return sb.toString();
     }
 
     private static List<String> collectApkPaths(Context context) {
@@ -202,16 +251,25 @@ public final class AssetUnpacker {
      * structure-driven walk used by both the runtime and env installers.
      */
     public static void copyTree(AssetManager assets, String assetDir, File dest) throws IOException {
+        copyTreeInternal(assets, assetDir, dest, null, null);
+    }
+
+    private static void copyTreeInternal(AssetManager assets, String assetDir, File dest,
+                                         String rootPrefix, java.util.Map<String, String> hashesOut)
+            throws IOException {
         String[] children = assets.list(assetDir);
         if (children == null || children.length == 0) {
-            copyFile(assets, assetDir, dest);
+            String relPath = (rootPrefix != null && assetDir.startsWith(rootPrefix))
+                    ? assetDir.substring(rootPrefix.length()) : null;
+            copyFileInternal(assets, assetDir, dest, relPath, hashesOut);
             return;
         }
         if (!dest.isDirectory() && !dest.mkdirs() && !dest.isDirectory()) {
             throw new IOException("cannot create " + dest);
         }
         for (String child : children) {
-            copyTree(assets, assetDir + "/" + child, new File(dest, child));
+            copyTreeInternal(assets, assetDir + "/" + child, new File(dest, child),
+                    rootPrefix, hashesOut);
         }
     }
 
@@ -221,6 +279,13 @@ public final class AssetUnpacker {
      */
     public static void unpackTree(AssetManager assets, String assetDir, File destDir)
             throws IOException {
+        String cleanDir = trimSlashes(assetDir);
+        unpackTreeInternal(assets, cleanDir, destDir, cleanDir + "/", null);
+    }
+
+    private static void unpackTreeInternal(AssetManager assets, String assetDir, File destDir,
+                                           String rootPrefix, java.util.Map<String, String> hashesOut)
+            throws IOException {
         String[] children = assets.list(assetDir);
         if (children == null || children.length == 0) {
             throw new IOException("asset tree missing or empty: " + assetDir);
@@ -228,18 +293,35 @@ public final class AssetUnpacker {
         if (!destDir.exists() && !destDir.mkdirs() && !destDir.isDirectory()) {
             throw new IOException("cannot create " + destDir);
         }
-        copyTree(assets, assetDir, destDir);
+        copyTreeInternal(assets, assetDir, destDir, rootPrefix, hashesOut);
     }
 
     public static void copyFile(AssetManager assets, String assetPath, File dest)
+            throws IOException {
+        copyFileInternal(assets, assetPath, dest, null, null);
+    }
+
+    private static void copyFileInternal(AssetManager assets, String assetPath, File dest,
+                                         String relPath, java.util.Map<String, String> hashesOut)
             throws IOException {
         File parent = dest.getParentFile();
         if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory()) {
             throw new IOException("cannot create " + parent);
         }
+        java.security.MessageDigest digest = (hashesOut != null && relPath != null) ? newSha256() : null;
         try (InputStream in = assets.open(assetPath);
              OutputStream out = new FileOutputStream(dest)) {
-            IoUtil.pipe(in, out);
+            byte[] buffer = new byte[STREAM_BUFFER_BYTES];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
+                if (digest != null) {
+                    digest.update(buffer, 0, read);
+                }
+            }
+            if (digest != null) {
+                hashesOut.put(relPath.replace('\\', '/'), toHex(digest.digest()));
+            }
         } catch (IOException ioe) {
             throw new IOException("failed copying asset " + assetPath
                     + " (" + formatFreeSpace(dest) + "): "

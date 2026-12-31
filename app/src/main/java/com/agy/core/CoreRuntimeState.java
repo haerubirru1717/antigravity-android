@@ -22,6 +22,10 @@ public final class CoreRuntimeState {
 
     /** True while CoreInstaller is unpacking or verifying runtime/web assets. */
     public static volatile boolean installing = false;
+    /** Optional short phase label while installing (e.g. "extracting"). */
+    public static volatile String installPhase = "";
+    /** True once the WebView UI reports first paint (onUiReady / dismissSplash). */
+    public static volatile boolean uiReady = false;
     /** Service & activity lifecycle state for smart WakeLock and idle shutdown. */
     public static volatile boolean serviceRunning = false;
     public static volatile boolean intentionalStop = false;

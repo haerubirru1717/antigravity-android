@@ -59,7 +59,7 @@ public final class AppUpdateManager {
 
     private static final String RELEASES_LATEST_URL =
             "https://api.github.com/repos/Yhoanes/antigravity-android/releases/latest";
-    private static final String USER_AGENT = "Antigravity-Android-Updater/2.43.3";
+    private static final String USER_AGENT = "Antigravity-Android-Updater/2.43.9";
     private static final long MIN_AUTO_CHECK_GAP_MS = 45_000L;
     private static final String UPDATES_CHANNEL_ID = "agy_updates_channel";
     private static final String UPDATE_NOTIFICATION_TAG = "agy_ota_ready";
@@ -229,7 +229,7 @@ public final class AppUpdateManager {
             }
         } catch (Throwable ignored) {
         }
-        return "2.43.3";
+        return "2.43.9";
     }
 
     public static String normalizeVersion(String raw) {
@@ -625,7 +625,8 @@ public final class AppUpdateManager {
             }
 
             String pkg = appContext.getPackageName();
-            String remoteTmp = "/data/local/tmp/agy_ota_" + pkg.replace('.', '_') + ".apk";
+            String remoteTmp = "/data/local/tmp/agy_ota_" + pkg.replace('.', '_')
+                    + "_u" + com.agy.runtime.RuntimeConfig.currentUserId() + ".apk";
             String streamCmd = "rm -f " + remoteTmp
                     + " && cat > " + remoteTmp
                     + " && chmod 644 " + remoteTmp
@@ -789,7 +790,8 @@ public final class AppUpdateManager {
                                 "تحديثات التطبيق",
                                 "应用更新",
                                 "應用程式更新",
-                                "Обновления приложения"),
+                                "Обновления приложения",
+                                "Atualizações do aplicativo"),
                         NotificationManager.IMPORTANCE_DEFAULT);
                 nm.createNotificationChannel(ch);
             }
@@ -817,7 +819,8 @@ public final class AppUpdateManager {
                     "تحديث Antigravity v" + version + " جاهز للتثبيت",
                     "Antigravity v" + version + " 已就绪，可安装",
                     "Antigravity v" + version + " 已就緒，可安裝",
-                    "Antigravity v" + version + " готова к установке");
+                    "Antigravity v" + version + " готова к установке",
+                    "Antigravity v" + version + " pronto para instalar");
             String body = com.agy.i18n.AppLanguageManager.tr(
                     appContext,
                     "Update downloaded and verified. Tap to install without losing data.",
@@ -825,7 +828,8 @@ public final class AppUpdateManager {
                     "تم تنزيل التحديث والتحقق منه. اضغط للتثبيت دون فقدان البيانات.",
                     "更新已下载并验证，点击即可无损安装。",
                     "更新已下載並驗證，點擊即可無損安裝。",
-                    "Обновление загружено и проверено. Нажмите для установки без потери данных.");
+                    "Обновление загружено и проверено. Нажмите для установки без потери данных.",
+                    "Atualização baixada e verificada. Toque para instalar sem perder dados.");
             Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     ? new Notification.Builder(appContext, UPDATES_CHANNEL_ID)
                     : new Notification.Builder(appContext);

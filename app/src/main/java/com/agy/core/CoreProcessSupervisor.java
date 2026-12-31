@@ -6,6 +6,7 @@ import android.system.OsConstants;
 import android.system.StructStat;
 import android.util.Log;
 
+import com.agy.runtime.RuntimeConfig;
 import com.agy.runtime.RuntimeManager;
 import com.agy.runtime.RuntimePaths;
 import com.agy.util.CoreUrl;
@@ -20,7 +21,10 @@ import java.io.InputStreamReader;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * Supervises the core for its whole life. One pass = install, launch, wait for
@@ -86,8 +90,12 @@ public final class CoreProcessSupervisor {
         }
     }
 
+    private static final int MAX_BIND_CONFLICT_RETRIES = 3;
+
     private void runCoreLocked() {
         int attempt = 0;
+        int bindConflictRetries = 0;
+        Set<Integer> conflictedPorts = new HashSet<>();
         while (!stopping) {
             Writer log = CoreLogWriter.open(appContext.getFilesDir());
             try {
@@ -97,10 +105,13 @@ public final class CoreProcessSupervisor {
                 CoreRuntimeState.remoteTunnelConnected = false;
                 CoreRuntimeState.remoteTunnelConnecting = false;
                 CoreRuntimeState.remoteWebRtcActive = false;
-                ensurePortFreeBeforeLaunch(runtime.getHttpsPort(), log);
+                int preferredPort = RuntimeConfig.httpsPort(appContext);
+                int chosenPort = preparePortBeforeLaunch(preferredPort, conflictedPorts, log);
                 if (stopping) {
                     break;
                 }
+                runtime.setHttpsPort(chosenPort);
+                CoreRuntimeState.httpsPort = chosenPort;
                 LaunchedProcesses launched = CoreLauncher.launch(runtime, appContext.getFilesDir());
                 Process proc = launched.core;
                 Process gw = launched.gateway;
@@ -131,9 +142,28 @@ public final class CoreProcessSupervisor {
                     gwWatcher.start();
                 }
 
-                if (!waitForReady(proc, log)) {
+                if (!waitForReady(proc, chosenPort, log)) {
                     if (stopping) {
+                        LaunchedProcesses.stopQuietly(gw);
+                        gatewayProcess = null;
                         break;
+                    }
+                    if (bindConflictRetries < MAX_BIND_CONFLICT_RETRIES
+                            && isBindConflictError(CoreRuntimeState.lastError)) {
+                        bindConflictRetries++;
+                        conflictedPorts.add(chosenPort);
+                        Log.w(TAG, "bind conflict on port " + chosenPort
+                                + "; retrying on another loopback port ("
+                                + bindConflictRetries + "/" + MAX_BIND_CONFLICT_RETRIES + ")");
+                        CoreLogWriter.writeLine(log, "bind conflict on port " + chosenPort
+                                + "; retrying on another loopback port ("
+                                + bindConflictRetries + "/" + MAX_BIND_CONFLICT_RETRIES + ")");
+                        destroy(proc);
+                        LaunchedProcesses.stopQuietly(gw);
+                        gatewayProcess = null;
+                        CoreLogWriter.closeQuietly(log);
+                        log = null;
+                        continue;
                     }
                     // Ready timeout / launch death is fatal: no blind auto-restart.
                     if (CoreRuntimeState.lastError == null) {
@@ -146,6 +176,9 @@ public final class CoreProcessSupervisor {
                     gatewayProcess = null;
                     break;
                 }
+
+                bindConflictRetries = 0;
+                conflictedPorts.clear();
 
                 long readyAt = System.currentTimeMillis();
                 try {
@@ -207,10 +240,9 @@ public final class CoreProcessSupervisor {
         }
     }
 
-    private boolean waitForReady(Process proc, Writer log) {
+    private boolean waitForReady(Process proc, int port, Writer log) {
         long start = System.currentTimeMillis();
         String csrf = runtime.getCsrfToken();
-        int port = CoreRuntimeState.httpsPort;
         while (System.currentTimeMillis() - start < CoreReadyProbe.READY_TIMEOUT_MS) {
             if (stopping) {
                 return false;
@@ -340,38 +372,68 @@ public final class CoreProcessSupervisor {
         }
     }
 
+    /** Returns true when a core startup error indicates a loopback TCP bind collision. */
+    public static boolean isBindConflictError(String error) {
+        if (error == null || error.isEmpty()) {
+            return false;
+        }
+        String lower = error.toLowerCase(Locale.US);
+        return lower.contains("address already in use")
+                || lower.contains("eaddrinuse")
+                || lower.contains("bind:");
+    }
+
     /**
-     * Reaps any orphaned same-UID {@code liblanguage_server.so} process holding {@code port}
-     * and waits up to 2.5s for {@code 127.0.0.1:<port>} to close before spawning a new core.
+     * Reaps any orphaned same-UID {@code liblanguage_server.so} process holding
+     * {@code preferredPort} (or launched from this profile's filesDir), waits briefly
+     * if a stale same-UID process was reaped, and selects a free loopback port so
+     * concurrent Android user profiles (Dual Apps, Work Profile, Multiple Users)
+     * never collide on 127.0.0.1.
      */
-    private void ensurePortFreeBeforeLaunch(int port, Writer log) {
-        List<Integer> stalePids = findSameUidCorePids(port);
+    private int preparePortBeforeLaunch(int preferredPort, Set<Integer> excludedPorts, Writer log) {
+        boolean preferredExcluded = excludedPorts != null && excludedPorts.contains(preferredPort);
+        List<Integer> stalePids = findSameUidCorePids(preferredPort);
         if (!stalePids.isEmpty()) {
             Log.w(TAG, "reaping stale same-UID core process(es) before launch: " + stalePids);
-            CoreLogWriter.writeLine(log, "reaping stale core process(es) on port " + port + ": " + stalePids);
+            CoreLogWriter.writeLine(log, "reaping stale core process(es) on port " + preferredPort + ": " + stalePids);
             signalPids(stalePids, OsConstants.SIGTERM);
             waitForPidsExit(stalePids, 450L);
-            List<Integer> survivors = findSameUidCorePids(port);
+            List<Integer> survivors = findSameUidCorePids(preferredPort);
             if (!survivors.isEmpty()) {
                 signalPids(survivors, OsConstants.SIGKILL);
                 waitForPidsExit(survivors, 450L);
             }
         }
-        if (!CoreReadyProbe.isPortOpen(port, 120)) {
-            return;
-        }
-        Log.w(TAG, "port " + port + " still busy; waiting for socket release");
-        long deadline = System.currentTimeMillis() + 2500L;
-        while (!stopping && System.currentTimeMillis() < deadline) {
-            List<Integer> holders = findSameUidCorePids(port);
-            if (!holders.isEmpty()) {
-                signalPids(holders, OsConstants.SIGKILL);
+        if (!preferredExcluded) {
+            if (!stalePids.isEmpty()) {
+                if (!CoreReadyProbe.isPortBindable(preferredPort)) {
+                    Log.w(TAG, "port " + preferredPort + " still busy after reaping stale core; waiting for socket release");
+                    long deadline = System.currentTimeMillis() + 2500L;
+                    while (!stopping && System.currentTimeMillis() < deadline) {
+                        List<Integer> holders = findSameUidCorePids(preferredPort);
+                        if (!holders.isEmpty()) {
+                            signalPids(holders, OsConstants.SIGKILL);
+                        }
+                        if (CoreReadyProbe.isPortBindable(preferredPort)) {
+                            break;
+                        }
+                        ProcessUtils.sleep(60);
+                    }
+                }
+            } else if (!CoreReadyProbe.isPortBindable(preferredPort)) {
+                // No same-UID core owns the port (likely another Android user profile or app):
+                // pause once briefly instead of stalling for 2.5s before selecting a free port.
+                ProcessUtils.sleep(120);
             }
-            if (!CoreReadyProbe.isPortOpen(port, 120)) {
-                return;
-            }
-            ProcessUtils.sleep(60);
         }
+        int chosen = CoreReadyProbe.findFreeLoopbackPort(preferredPort, excludedPorts);
+        if (chosen != preferredPort) {
+            String msg = "preferred port " + preferredPort
+                    + " is busy (likely another user profile/app); using loopback port " + chosen;
+            Log.i(TAG, msg);
+            CoreLogWriter.writeLine(log, msg);
+        }
+        return chosen;
     }
 
     private List<Integer> findSameUidCorePids(int port) {
@@ -412,9 +474,9 @@ public final class CoreProcessSupervisor {
                 if (cmdline.isEmpty() || !cmdline.contains(RuntimePaths.CORE_NAME)) {
                     continue;
                 }
-                if (cmdline.contains("--https_server_port " + portStr + " ")
-                        || cmdline.endsWith("--https_server_port " + portStr)
-                        || (!cmdline.contains("--https_server_port") && cmdline.contains(filesPath))) {
+                if (cmdline.contains(filesPath)
+                        || cmdline.contains("--https_server_port " + portStr + " ")
+                        || cmdline.endsWith("--https_server_port " + portStr)) {
                     result.add(pid);
                 }
             }

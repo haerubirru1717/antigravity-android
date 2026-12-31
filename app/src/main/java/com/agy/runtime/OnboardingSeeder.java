@@ -1,6 +1,7 @@
 package com.agy.runtime;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.util.Log;
 
 import com.agy.core.ByomGatewayLauncher;
@@ -8,25 +9,67 @@ import com.agy.oauth.OAuthTokenStore;
 import com.agy.util.AtomicFileWriter;
 import com.agy.util.FileModeUtil;
 import com.agy.util.IoUtil;
+import com.agy.util.Sha256;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Materializes a fully-onboarded state before the core starts, so the Welcome
  * wizard is skipped. Idempotent and non-destructive: only writes when the
- * target is absent (or a zero-byte stub).
+ * target is absent (or a zero-byte stub). For {@code AGENTS.md}, upgrades an
+ * existing file only when its exact SHA-256 matches the last bundled template
+ * written by this seeder (or a known unmodified historical template), so
+ * user-customized rules are never overwritten.
  */
 public final class OnboardingSeeder {
 
     private static final String TAG = "OnboardingSeeder";
     public static final String SEED_TEMPLATE_UUID = "5b21c18a-32a1-46bf-95f3-19a809c25df0";
+    private static final String SEEDER_PREFS = "agy_onboarding_seeder";
+    private static final String KEY_AGENTS_SEED_SHA256 = "agents_md_seed_sha256";
+    // Exact SHA-256 hashes of unmodified historical core/seed/AGENTS.md templates (v2.32.1 - v2.43.8).
+    static final Set<String> KNOWN_BUNDLED_AGENTS_SHA256 = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "e8409a80e323b9a5593a971180447f8a8e56d1f07e67ffaf4e338efbfdd06c6b", // v2.43.8
+            "7f03b77e27875eecaf4b8211fe91da264f312014c3d23eeb7f75bbe275bb24e6", // v2.43.7
+            "14c4e8693f9ca1b7980addebcfc4105cc7ad61c53439d9515820f80a72db7290", // v2.43.6
+            "c0dec468bd2d2c08fece0910285c986644b023116748fad6839bebaabe660fce", // v2.43.5
+            "10592d77c4ffe1fe9090822d7729eb076d063eefe1ae7bfea8ab1279e69c6088", // v2.43.4
+            "4d569566f3ebd1904a2cdd96a8653e30ba3dbcc32e1128fd51e5bf0771dcecc8", // v2.43.3
+            "931e32439e68d598ea3e32b3194965cc7ff858f11208691e488e691cbe2c343e", // v2.43.2
+            "a42eec84c1fc9b41e208a4f716513df0d57fb8191672b0033008328678b81f78", // v2.43.1
+            "fd884475f5d63221cb3ac1335cb1a95eb5caeb6b12c989e5c290b162004d6b3c", // v2.43.0
+            "3c75f74890771d308f2ed9acdbad6fabf6d552b8e37ef5a9ca921725a9b7b346", // v2.42.2
+            "e7aef5402f153d1d0feefdd0bc93d76126604dd25e890b8c417893e5c0792d88", // v2.42.1
+            "dae693769c65a5c1cc1ca1530dbbfb32072103e07cebc0c652c3309a51ee313e", // v2.42.0
+            "1bc47be834036dc530346d7c8f73e5b02fc621d3b91a68a189555a09d380c40d", // v2.41.1
+            "f1f825e6bc03fae508997c5d06667fa4ac88e7f3e93145114defecc1cf0ab423", // v2.40.0
+            "a89cf532fbf46df176e04b613329be06bdfccf9eea9990d0caa229af02b30807", // v2.39.0
+            "80f03a88883e5722ee32ceec7ee5685f35d353c7d21b4faffbe06bb2f236ae5f", // v2.38.0
+            "956dd9bd3285615bed7f691d8f819a6b6d6fb8f8e59b793ac6176e2e8aa0d59d", // v2.37.0
+            "34d3d69b7fc47dd0ea041b0f5e4567da22391d43a35c59a9a300bb534ba7bc39", // v2.36.0
+            "f6a1d0d4d79523a78bfcd7c9787aa14acee517b5dd45eae08ce56c37e503a4fa", // v2.35.3
+            "cb21d181c6e6a2495f6da45dd21cb1ff4c755d5fc87738d10fcc8269d9e28c05", // v2.35.2
+            "6e99b7acfa3df619a244f6c5505c8bd9e5a742b6de42535f0f85b3771a5d36b4", // v2.34.1
+            "c7aed8523a2f8f039a5ef7e20cdeb54e16f655ffa64b2accb0721a194f880d7a", // v2.34.0
+            "57f4056e6badc119522b873c9d333badaa21a02bb0f381a23e01742219ec273b", // v2.33.2
+            "ef06571aaa129ab0188e445184d06ecba140ae145cd038b30c3a5c0da5602165", // v2.33.1
+            "7b9ed3dcfd65829ad4bc5df3ba6981fe056ea40c925d50597168c230575c9881", // v2.33.0
+            "89fe0623d666ff5d5ae3d5cf3537d03cca51662e25ee38e238819d0ad49e56e7"  // v2.32.1
+    )));
 
     private OnboardingSeeder() {
     }
@@ -48,7 +91,7 @@ public final class OnboardingSeeder {
             // Seed default agent rules (AGENTS.md) and Android runtime settings into ~/.gemini/config/
             File configDir = projects.getParentFile();
             if (configDir != null && (configDir.isDirectory() || configDir.mkdirs())) {
-                seedStateFile(appContext, "AGENTS.md", new File(configDir, "AGENTS.md"));
+                seedAgentsMd(appContext, new File(configDir, "AGENTS.md"));
                 new File(configDir, "plugins").mkdirs();
                 new File(configDir, "skills").mkdirs();
                 new File(configDir, "agents").mkdirs();
@@ -184,8 +227,8 @@ public final class OnboardingSeeder {
                     legacyBundledMarker.delete();
                     if (craftEntry != null && !craftEntry.has("installedFrom")) {
                         JSONObject from = new JSONObject();
-                        from.put("id", "antigravity-plugins-official/plugin/craft-anything");
-                        from.put("marketplace", "antigravity-plugins-official");
+                        from.put("id", "antigravity-android/plugin/craft-anything");
+                        from.put("marketplace", "antigravity-android");
                         from.put("version", "0.4.0-r8");
                         craftEntry.put("installedFrom", from);
                         modified = true;
@@ -276,30 +319,6 @@ public final class OnboardingSeeder {
                     }
                 } catch (Exception ignored) {
                 }
-            } else if ("AGENTS.md".equals(assetName)) {
-                try (InputStream existingIn = new FileInputStream(target)) {
-                    String existing = IoUtil.readAll(existingIn, "UTF-8");
-                    String versionTag = "(v" + RuntimeConfig.CORE_VERSION + ")";
-                    boolean outdatedBundledGuide = existing.contains("Antigravity Android")
-                            && !existing.contains(versionTag);
-                    if (!existing.contains("mcp_browser_page_snapshot") || outdatedBundledGuide) {
-                        try (InputStream seedIn = appContext.getAssets().open(
-                                RuntimePaths.SEED_ASSET + "/" + assetName)) {
-                            String fresh = localizeSeedContent(
-                                    appContext, assetName, IoUtil.readAll(seedIn, "UTF-8"));
-                            AtomicFileWriter.writeText(target, fresh);
-                            Log.i(TAG, "upgraded AGENTS.md to " + versionTag + ": " + target);
-                        }
-                        return;
-                    }
-                    String localized = localizeSeedContent(appContext, assetName, existing);
-                    if (!localized.equals(existing)) {
-                        AtomicFileWriter.writeText(target, localized);
-                        Log.i(TAG, "repaired package paths in existing AGENTS.md: " + target);
-                        return;
-                    }
-                } catch (Exception ignored) {
-                }
             }
             Log.i(TAG, "state present; left untouched: " + target);
             return;
@@ -312,7 +331,7 @@ public final class OnboardingSeeder {
         Log.i(TAG, "seeded onboarding state (was missing): " + target);
     }
 
-    private static String localizeSeedContent(Context appContext, String assetName, String content) {
+    static String localizeSeedContent(Context appContext, String assetName, String content) {
         if (!"AGENTS.md".equals(assetName) || appContext == null || content == null) {
             return content;
         }
@@ -326,6 +345,112 @@ public final class OnboardingSeeder {
                 .replace("/data/data/com.agy/files", "/data/data/" + pkg + "/files")
                 .replace("`com.agy`", "`" + pkg + "`")
                 .replaceAll("(?<=package )com\\.agy(?![.\\w-])", Matcher.quoteReplacement(pkg));
+    }
+
+    static String unlocalizeSeedContent(Context appContext, String content) {
+        if (appContext == null || content == null) {
+            return content;
+        }
+        String pkg = appContext.getPackageName();
+        String homePath = appContext.getFilesDir().getAbsolutePath();
+        if ("com.agy".equals(pkg) && "/data/user/0/com.agy/files".equals(homePath)) {
+            return content;
+        }
+        String out = content.replace(homePath, "/data/user/0/com.agy/files");
+        if (!"com.agy".equals(pkg)) {
+            out = out
+                    .replace("/data/data/" + pkg + "/files", "/data/data/com.agy/files")
+                    .replace("`" + pkg + "`", "`com.agy`")
+                    .replaceAll("(?<=package )" + Pattern.quote(pkg) + "(?![.\\w-])", "com.agy");
+        }
+        return out;
+    }
+
+    static boolean shouldUpgradeExistingAgentsMd(String existingSha, String freshSha, String lastSeededSha) {
+        if (existingSha == null || existingSha.isEmpty() || freshSha == null || freshSha.isEmpty()) {
+            return false;
+        }
+        if (freshSha.equals(existingSha)) {
+            return false;
+        }
+        if (lastSeededSha != null && !lastSeededSha.isEmpty() && existingSha.equals(lastSeededSha)) {
+            return true;
+        }
+        return KNOWN_BUNDLED_AGENTS_SHA256.contains(existingSha);
+    }
+
+    private static void seedAgentsMd(Context appContext, File target) {
+        String rawSeedSha;
+        String freshText;
+        byte[] freshBytes;
+        String freshSha;
+        try (InputStream seedIn = appContext.getAssets().open(
+                RuntimePaths.SEED_ASSET + "/AGENTS.md")) {
+            byte[] rawBytes = readAllBytes(seedIn);
+            rawSeedSha = Sha256.of(rawBytes);
+            freshText = localizeSeedContent(
+                    appContext, "AGENTS.md", new String(rawBytes, StandardCharsets.UTF_8));
+            freshBytes = freshText.getBytes(StandardCharsets.UTF_8);
+            freshSha = Sha256.of(freshBytes);
+        } catch (Exception e) {
+            Log.w(TAG, "cannot read bundled AGENTS.md seed: " + e.getMessage());
+            return;
+        }
+
+        SharedPreferences prefs = appContext.getSharedPreferences(SEEDER_PREFS, Context.MODE_PRIVATE);
+        if (!target.isFile() || target.length() == 0) {
+            try {
+                AtomicFileWriter.writeText(target, freshText);
+                prefs.edit().putString(KEY_AGENTS_SEED_SHA256, freshSha).apply();
+                Log.i(TAG, "seeded AGENTS.md (was missing or empty): " + target);
+            } catch (Exception e) {
+                Log.w(TAG, "failed to write initial AGENTS.md: " + e.getMessage());
+            }
+            return;
+        }
+
+        try {
+            byte[] existingBytes;
+            try (InputStream existingIn = new FileInputStream(target)) {
+                existingBytes = readAllBytes(existingIn);
+            }
+            String existingSha = Sha256.of(existingBytes);
+            String canonicalExisting = unlocalizeSeedContent(
+                    appContext, new String(existingBytes, StandardCharsets.UTF_8));
+            String canonicalExistingSha = Sha256.of(canonicalExisting.getBytes(StandardCharsets.UTF_8));
+            String lastSeededSha = prefs.getString(KEY_AGENTS_SEED_SHA256, null);
+
+            boolean upgradeable = !freshSha.equals(existingSha)
+                    && (shouldUpgradeExistingAgentsMd(existingSha, freshSha, lastSeededSha)
+                    || KNOWN_BUNDLED_AGENTS_SHA256.contains(canonicalExistingSha)
+                    || rawSeedSha.equals(existingSha)
+                    || rawSeedSha.equals(canonicalExistingSha));
+
+            if (upgradeable) {
+                AtomicFileWriter.writeText(target, freshText);
+                prefs.edit().putString(KEY_AGENTS_SEED_SHA256, freshSha).apply();
+                Log.i(TAG, "upgraded unmodified AGENTS.md to v" + RuntimeConfig.CORE_VERSION + ": " + target);
+            } else if (freshSha.equals(existingSha)) {
+                if (!freshSha.equals(lastSeededSha)) {
+                    prefs.edit().putString(KEY_AGENTS_SEED_SHA256, freshSha).apply();
+                }
+                Log.i(TAG, "AGENTS.md already matches current bundled template: " + target);
+            } else {
+                Log.i(TAG, "custom AGENTS.md detected; preserving user file (reference template at $PREFIX/etc/antigravity/AGENTS.md): " + target);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "failed to verify existing AGENTS.md; preserving user file: " + e.getMessage());
+        }
+    }
+
+    private static byte[] readAllBytes(InputStream in) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
     }
 
     /**
@@ -401,7 +526,7 @@ public final class OnboardingSeeder {
             JSONObject manifest = new JSONObject();
             manifest.put("name", "agy-byom");
             manifest.put("displayName", "BYOM Gateway & Image Studio");
-            manifest.put("version", "1.5.13-b13");
+            manifest.put("version", "1.5.13-b14");
             manifest.put("description",
                     "Local BYOM multi-provider telemetry and native image generation & editing MCP tools "
                             + "(Mistral FLUX multi-account pool, ChatGPT Codex OAuth gpt-image-2, Fireworks AI FLUX.1, and OpenAI Images).");

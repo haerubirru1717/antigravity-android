@@ -44,7 +44,10 @@ public final class CoreEnvironment {
                 + " appDataDir=" + appDataDir.getAbsolutePath()
                 + " projectsDir=" + rm.getProjectsDir().getAbsolutePath()
                 + " TMPDIR=" + rm.appContext().getCacheDir().getAbsolutePath());
-        env.put("SSL_CERT_FILE", rm.getCertFile().getAbsolutePath());
+        File certFile = byom != null
+                ? ByomGatewayLauncher.ensureMergedCaBundle(files, rm.getCertFile())
+                : rm.getCertFile();
+        env.put("SSL_CERT_FILE", certFile.getAbsolutePath());
         String inheritedPath = env.get("PATH");
         String basePath = bin.getAbsolutePath()
                 + ":" + appDataBin.getAbsolutePath()

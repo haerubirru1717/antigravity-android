@@ -91,7 +91,7 @@ jobs:
           (
             cd "$WORK_DIR/agy-byom"
             go vet ./...
-            go test -race -count=1 ./internal/antigravity ./internal/config ./internal/router ./internal/server
+            go test -race -count=1 ./internal/antigravity ./internal/config ./internal/protocol ./internal/router ./internal/server
           )
 
           # 4. Build ARM64 Linux static binary and verify android_dns_fix.go inclusion

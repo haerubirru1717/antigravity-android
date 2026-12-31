@@ -1193,6 +1193,153 @@ def patch_mcp(root: str) -> None:
     )
 
 
+def patch_protocol_schema(root: str) -> None:
+    """Backports minhdevtry/agy-byom PR #133: avoid injecting empty properties:{}
+    into nested free-form object schemas such as call_mcp_tool.Arguments."""
+    tr_p = os.path.join(root, "internal/protocol/translate_req.go")
+    old_fn = (
+        "func normalizeJSONSchema(in map[string]any) map[string]any {\n"
+        "\tif in == nil {\n"
+        "\t\treturn nil\n"
+        "\t}\n"
+        "\tout := make(map[string]any, len(in))\n"
+        "\tfor k, v := range in {\n"
+        '\t\tif k == "$schema" {\n'
+        "\t\t\tcontinue\n"
+        "\t\t}\n"
+        '\t\tif k == "type" {\n'
+        "\t\t\tif s, ok := v.(string); ok {\n"
+        "\t\t\t\tout[k] = strings.ToLower(s)\n"
+        "\t\t\t\tcontinue\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "\t\tif isSchemaIntKeyword(k) {\n"
+        "\t\t\tif s, ok := v.(string); ok {\n"
+        "\t\t\t\tif n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil {\n"
+        "\t\t\t\t\tout[k] = n\n"
+        "\t\t\t\t\tcontinue\n"
+        "\t\t\t\t}\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "\t\tswitch typed := v.(type) {\n"
+        "\t\tcase map[string]any:\n"
+        "\t\t\tout[k] = normalizeJSONSchema(typed)\n"
+        "\t\tcase []any:\n"
+        "\t\t\tarr := make([]any, len(typed))\n"
+        "\t\t\tfor i, elem := range typed {\n"
+        "\t\t\t\tif m, ok := elem.(map[string]any); ok {\n"
+        "\t\t\t\t\tarr[i] = normalizeJSONSchema(m)\n"
+        "\t\t\t\t} else {\n"
+        "\t\t\t\t\tarr[i] = elem\n"
+        "\t\t\t\t}\n"
+        "\t\t\t}\n"
+        "\t\t\tout[k] = arr\n"
+        "\t\tdefault:\n"
+        "\t\t\tout[k] = v\n"
+        "\t\t}\n"
+        "\t}\n"
+        '\tif t, _ := out["type"].(string); t == "object" {\n'
+        '\t\tif _, hasProps := out["properties"]; !hasProps {\n'
+        '\t\t\tout["properties"] = map[string]any{}\n'
+        "\t\t}\n"
+        "\t}\n"
+        "\treturn out\n"
+        "}"
+    )
+    new_fn = (
+        "func normalizeJSONSchema(in map[string]any) map[string]any {\n"
+        "\treturn normalizeJSONSchemaNode(in, true)\n"
+        "}\n\n"
+        "func normalizeJSONSchemaNode(in map[string]any, isRoot bool) map[string]any {\n"
+        "\tif in == nil {\n"
+        "\t\treturn nil\n"
+        "\t}\n"
+        "\tout := make(map[string]any, len(in))\n"
+        "\tfor k, v := range in {\n"
+        '\t\tif k == "$schema" {\n'
+        "\t\t\tcontinue\n"
+        "\t\t}\n"
+        '\t\tif k == "type" {\n'
+        "\t\t\tif s, ok := v.(string); ok {\n"
+        "\t\t\t\tout[k] = strings.ToLower(s)\n"
+        "\t\t\t\tcontinue\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "\t\tif isSchemaIntKeyword(k) {\n"
+        "\t\t\tif s, ok := v.(string); ok {\n"
+        "\t\t\t\tif n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil {\n"
+        "\t\t\t\t\tout[k] = n\n"
+        "\t\t\t\t\tcontinue\n"
+        "\t\t\t\t}\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "\t\tswitch typed := v.(type) {\n"
+        "\t\tcase map[string]any:\n"
+        "\t\t\tout[k] = normalizeJSONSchemaNode(typed, false)\n"
+        "\t\tcase []any:\n"
+        "\t\t\tarr := make([]any, len(typed))\n"
+        "\t\t\tfor i, elem := range typed {\n"
+        "\t\t\t\tif m, ok := elem.(map[string]any); ok {\n"
+        "\t\t\t\t\tarr[i] = normalizeJSONSchemaNode(m, false)\n"
+        "\t\t\t\t} else {\n"
+        "\t\t\t\t\tarr[i] = elem\n"
+        "\t\t\t\t}\n"
+        "\t\t\t}\n"
+        "\t\t\tout[k] = arr\n"
+        "\t\tdefault:\n"
+        "\t\t\tout[k] = v\n"
+        "\t\t}\n"
+        "\t}\n"
+        "\tif isRoot {\n"
+        '\t\tif t, _ := out["type"].(string); t == "object" {\n'
+        '\t\t\tif _, hasProps := out["properties"]; !hasProps {\n'
+        '\t\t\t\tout["properties"] = map[string]any{}\n'
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "\t}\n"
+        "\treturn out\n"
+        "}"
+    )
+    replace_once(tr_p, old_fn, new_fn, "protocol/translate_req.go backport PR #133 normalizeJSONSchemaNode")
+
+    ta_test_p = os.path.join(root, "internal/protocol/tool_args_test.go")
+    old_test_tail = (
+        '\tif _, ok := back["Arguments"].(map[string]any); !ok {\n'
+        '\t\tt.Fatalf("normalized args do not round-trip as an object: %s", b)\n'
+        "\t}\n"
+        "}"
+    )
+    new_test_tail = (
+        old_test_tail
+        + "\n\n"
+        + "func TestNormalizeJSONSchemaPreservesNestedFreeFormObject(t *testing.T) {\n"
+        '\trootEmpty := normalizeJSONSchema(map[string]any{"type": "OBJECT"})\n'
+        '\tif props, ok := rootEmpty["properties"].(map[string]any); !ok || len(props) != 0 {\n'
+        '\t\tt.Fatalf("expected root empty object to get properties:{}, got %#v", rootEmpty)\n'
+        "\t}\n"
+        "\tin := map[string]any{\n"
+        '\t\t"type": "OBJECT",\n'
+        '\t\t"properties": map[string]any{\n'
+        '\t\t\t"ServerName": map[string]any{"type": "STRING"},\n'
+        '\t\t\t"ToolName":   map[string]any{"type": "STRING"},\n'
+        '\t\t\t"Arguments":  map[string]any{"type": "OBJECT", "description": "Arguments to pass to the tool."},\n'
+        "\t\t},\n"
+        '\t\t"required": []any{"ServerName", "ToolName", "Arguments"},\n'
+        "\t}\n"
+        "\tgot := normalizeJSONSchema(in)\n"
+        '\tprops := got["properties"].(map[string]any)\n'
+        '\targSchema := props["Arguments"].(map[string]any)\n'
+        '\tif argSchema["type"] != "object" {\n'
+        '\t\tt.Fatalf("expected lowercase type object, got %#v", argSchema["type"])\n'
+        "\t}\n"
+        '\tif _, hasProps := argSchema["properties"]; hasProps {\n'
+        '\t\tt.Fatalf("nested free-form object must not get synthesized empty properties, got %#v", argSchema)\n'
+        "\t}\n"
+        "}"
+    )
+    replace_once(ta_test_p, old_test_tail, new_test_tail, "protocol/tool_args_test.go add PR #133 regression test")
+
+
 def main() -> None:
     if len(sys.argv) != 3:
         print(f"Usage: {sys.argv[0]} <patches_byom_dir> <agy_byom_repo_dir>", file=sys.stderr)
@@ -1217,6 +1364,7 @@ def main() -> None:
     patch_breaker(repo_dir)
     patch_router(repo_dir)
     patch_server_studio_nav(repo_dir)
+    patch_protocol_schema(repo_dir)
     patch_mcp(repo_dir)
     patch_studio_ui(repo_dir, patch_dir)
     print("ALL BYOM PATCHES APPLIED CLEANLY")

@@ -139,7 +139,25 @@ public class MainActivity extends Activity
         if (CoreRuntimeState.installing) {
             // Do not fire the startup timeout while CoreInstaller is actively extracting/verifying assets.
             splashDeadline = Math.max(splashDeadline, System.currentTimeMillis() + SPLASH_TIMEOUT_MS);
+            if (splash != null) {
+                if ("extracting".equals(CoreRuntimeState.installPhase)) {
+                    splash.setStatusText(com.agy.i18n.AppLanguageManager.tr(
+                            this,
+                            "Preparing engine…",
+                            "Preparando motor…",
+                            "جارٍ تجهيز المحرك…",
+                            "正在准备引擎…",
+                            "正在準備引擎…",
+                            "Подготовка движка…",
+                            "Preparando o motor…"));
+                } else {
+                    splash.setStatusText(null);
+                }
+            }
             return;
+        }
+        if (splash != null) {
+            splash.setStatusText(null);
         }
         if (CoreRuntimeState.serverUrl == null && splash != null && !splash.isFatalShown()
                 && System.currentTimeMillis() > splashDeadline) {
@@ -197,6 +215,8 @@ public class MainActivity extends Activity
         com.agy.ui.webview.WebViewLifecycle.resumeTimers(webViewHost.getWebView());
         com.agy.update.AppUpdateManager.getInstance(this).attachWebView(webViewHost.getWebView());
         com.agy.backup.BackupManager.getInstance(this).attachWebView(webViewHost.getWebView());
+        com.agy.bridge.CustomImportManager.getInstance(this).attachWebView(webViewHost.getWebView());
+        com.agy.voice.NativeVoiceAudioEngine.getInstance(this).attachWebView(webViewHost.getWebView());
         rootLayout.addView(webViewHost.getWebView(), ViewParams.full());
 
         splash = new SplashController(this, themeManager, rootLayout);
@@ -248,12 +268,14 @@ public class MainActivity extends Activity
             loadedGeneration = -1;
 
             WebView wv = getWebView();
+            com.agy.voice.NativeVoiceAudioEngine.getInstance(this).stopAll();
+            com.agy.voice.NativeVoiceAudioEngine.getInstance(this).detachWebView(wv);
             com.agy.update.AppUpdateManager.getInstance(this).detachWebView(wv);
             com.agy.backup.BackupManager.getInstance(this).detachWebView(wv);
             destroyWebViewQuietly(wv);
             webViewHost = null;
             if (splash != null) {
-                destroyWebViewQuietly(splash.view());
+                splash.destroy();
                 splash = null;
             }
             mountHostDashboardView();
@@ -269,7 +291,7 @@ public class MainActivity extends Activity
             if (isFinishing() || isDestroyed()) {
                 return;
             }
-            HostModePrefs.setCompanionHostMode(this, false, true);
+            HostModePrefs.setCompanionHostMode(this, false, false);
             if (hostDashboardView != null) {
                 hostDashboardView.destroy();
                 rootLayout.removeView(hostDashboardView);
@@ -365,6 +387,7 @@ public class MainActivity extends Activity
 
     /** Idempotent; called by AndroidBridge.onUiReady() on the main thread. */
     public void dismissSplash() {
+        CoreRuntimeState.uiReady = true;
         if (splash != null) {
             Log.i(TAG, "dismissSplash: fading out splashView (280ms)");
             splash.dismiss();
@@ -446,6 +469,7 @@ public class MainActivity extends Activity
             }
             appLoaded = false;
             loadedGeneration = -1;
+            com.agy.voice.NativeVoiceAudioEngine.getInstance(this).stopAll();
             WebView wv = getWebView();
             if (wv != null) {
                 try {
@@ -478,12 +502,14 @@ public class MainActivity extends Activity
             androidBridge.setActivity(null);
         }
         WebView wv = getWebView();
+        com.agy.voice.NativeVoiceAudioEngine.getInstance(this).stopAll();
+        com.agy.voice.NativeVoiceAudioEngine.getInstance(this).detachWebView(wv);
         com.agy.update.AppUpdateManager.getInstance(this).detachWebView(wv);
         com.agy.backup.BackupManager.getInstance(this).detachWebView(wv);
         AppLifecycle.destroy(handler);
         destroyWebViewQuietly(wv);
         if (splash != null) {
-            destroyWebViewQuietly(splash.view());
+            splash.destroy();
         }
         if (hostDashboardView != null) {
             hostDashboardView.destroy();
@@ -830,6 +856,18 @@ public class MainActivity extends Activity
                 } catch (Throwable ignored) {
                 }
                 com.agy.backup.BackupManager.getInstance(this).promptRestoreConfirmation(this, uri);
+            }
+            return;
+        }
+        if (requestCode == com.agy.bridge.CustomImportManager.REQUEST_IMPORT_CUSTOM_PLUGIN) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                com.agy.bridge.CustomImportManager.getInstance(this).handlePluginUri(this, data.getData());
+            }
+            return;
+        }
+        if (requestCode == com.agy.bridge.CustomImportManager.REQUEST_IMPORT_CUSTOM_SKILL) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                com.agy.bridge.CustomImportManager.getInstance(this).handleSkillUri(this, data.getData());
             }
         }
     }
